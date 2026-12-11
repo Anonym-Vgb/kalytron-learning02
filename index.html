@@ -2,136 +2,65 @@
 <html lang="fr">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#182b35">
-  <meta name="description" content="KALYTRON Learning — apprendre, pratiquer et progresser.">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#111827">
+  <meta name="description" content="KALYTRON Learning — plateforme de cours en ligne et de classes virtuelles.">
   <title>KALYTRON Learning</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=20261211-owner-governance-2">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/config.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
-  <div class="app-shell">
+  <div id="toast-region" aria-live="polite"></div>
+  <main id="auth-view" class="auth-layout">
+    <section class="auth-brand">
+      <div class="brand-mark">K</div>
+      <div class="eyebrow">APPRENDRE · ENSEIGNER · PROGRESSER</div>
+      <h1>Le savoir<br><span>sans frontières.</span></h1>
+      <p>Un espace unique pour suivre tes formations, échanger avec tes enseignants et participer aux classes virtuelles.</p>
+      <div class="auth-benefits"><span>✓ Parcours structurés</span><span>✓ Classes vidéo en direct</span><span>✓ Évaluations et certificats</span></div>
+    </section>
+    <section class="auth-card">
+      <div class="auth-tabs"><button class="tab active" data-auth-mode="login">Connexion</button><button class="tab" data-auth-mode="register">Créer un compte</button></div>
+      <div id="auth-form-area"></div>
+      <p class="muted tiny center">En continuant, tu acceptes les règles d’utilisation de KALYTRON Learning.</p>
+    </section>
+  </main>
+
+  <div id="app-view" class="app-shell hidden">
     <aside class="sidebar" id="sidebar">
-      <a class="brand" href="#"><span class="brand-mark">K</span><span>KALYTRON<span class="brand-light">LEARNING</span></span></a>
+      <a class="brand" href="#dashboard"><span class="brand-mark small">K</span><span>KALYTRON<small>LEARNING</small></span></a>
       <div class="side-label">ESPACE</div>
-      <nav>
-        <button class="nav-item active" data-view="home"><span>⌂</span> Vue d'ensemble</button>
-        <button class="nav-item" data-view="catalog"><span>▤</span> Formations</button>
-        <button class="nav-item" data-view="my-courses"><span>◫</span> Mes apprentissages</button>
-        <button class="nav-item" data-view="classroom"><span>◉</span> Classe virtuelle</button>
-        <button class="nav-item teacher-only hidden" data-view="manage"><span>▧</span> Gestion des cours</button>
-        <button class="nav-item admin-only hidden" data-view="admin"><span>⚙</span> Administration</button>
+      <nav id="main-nav" class="main-nav">
+        <button data-page="dashboard" class="nav-item active"><span>⌂</span> Tableau de bord</button>
+        <button data-page="catalogue" class="nav-item"><span>▦</span> Catalogue</button>
+        <button data-page="mes-cours" class="nav-item"><span>▤</span> Mes cours</button>
+        <button data-page="classes" class="nav-item"><span>◉</span> Classes virtuelles</button>
+        <button data-page="forum" class="nav-item"><span>▤</span> Forum</button>
+        <button data-page="chat-general" class="nav-item"><span>●</span> Chat général</button>
+        <button data-page="notifications" class="nav-item"><span>♢</span> Notifications <i id="notification-count" class="nav-count hidden">0</i></button>
       </nav>
-      <div class="sidebar-bottom">
-        <div class="help-card"><div class="help-icon">✳</div><strong>Besoin d'aide ?</strong><p>Notre équipe vous accompagne dans votre parcours.</p><a href="mailto:kalytron01@gmail.com">Contacter KALYTRON ↗</a></div>
-        <div class="profile-mini" id="profile-mini"><div class="avatar">K</div><div><strong>Visiteur</strong><small>Non connecté</small></div></div>
+      <div id="teacher-nav" class="hidden">
+        <div class="side-label">ENSEIGNEMENT</div>
+        <nav class="main-nav"><button data-page="gestion-cours" class="nav-item"><span>✎</span> Gérer mes cours</button><button data-page="suivi" class="nav-item"><span>◫</span> Suivi des apprenants</button></nav>
       </div>
+      <div id="admin-nav" class="hidden">
+        <div class="side-label">ADMINISTRATION</div>
+        <nav class="main-nav"><button data-page="utilisateurs" class="nav-item"><span>♙</span> Utilisateurs</button></nav>
+      </div>
+      <div id="owner-nav" class="hidden">
+        <div class="side-label">GOUVERNANCE</div>
+        <nav class="main-nav"><button data-page="gouvernance" class="nav-item"><span>⚑</span> Centre propriétaire</button></nav>
+      </div>
+      <div class="sidebar-bottom"><div class="profile-mini"><div class="avatar" id="side-avatar">K</div><div class="profile-mini-text"><strong id="side-name">Compte</strong><small id="side-role">Apprenant</small></div><button id="logout-btn" title="Déconnexion">↪</button></div><div class="version-label">Version 2.0 · Learning Community</div></div>
     </aside>
-
-    <main class="main">
-      <header class="topbar">
-        <button class="mobile-menu" id="mobile-menu" aria-label="Ouvrir le menu">☰</button>
-        <div class="breadcrumb">Espace de formation <span>/</span> <strong id="page-label">Vue d'ensemble</strong></div>
-        <div class="top-actions"><span class="status-dot"></span><span class="status-text">Plateforme</span><button class="btn btn-outline btn-small auth-only hidden" data-view="notifications">Notifications <b id="notif-count" class="badge-count"></b></button><button class="btn btn-outline btn-small" id="auth-open">Se connecter</button></div>
-      </header>
-
-      <section class="welcome-row">
-        <div><div class="eyebrow">APPRENDRE • PRATIQUER • ÉVOLUER</div><h1 id="welcome-title">Construis tes compétences.<br><em>À ton rythme.</em></h1><p class="welcome-copy">Des formations concrètes pour transformer ta curiosité en savoir-faire.</p></div>
-        <div class="welcome-art" aria-hidden="true"><div class="art-orbit orbit-one"></div><div class="art-orbit orbit-two"></div><div class="art-core">K<span>+</span></div><div class="art-tag tag-a">01 / APPRENDRE</div><div class="art-tag tag-b">02 / PRATIQUER</div></div>
-      </section>
-
-      <section class="quick-stats" id="stats">
-        <div class="stat"><span class="stat-icon">▤</span><div><strong id="stat-courses">—</strong><small>Formations disponibles</small></div></div>
-        <div class="stat"><span class="stat-icon">◫</span><div><strong id="stat-enrolled">—</strong><small>Mes formations</small></div></div>
-        <div class="stat"><span class="stat-icon">◉</span><div><strong>En direct</strong><small>Classes virtuelles</small></div></div>
-      </section>
-
-      <section class="role-card hidden" id="role-card"></section>
-
-      <section class="content-section" id="view-home">
-        <div class="section-heading"><div><div class="eyebrow">POUR COMMENCER</div><h2>Explore les formations</h2></div><button class="text-link" data-go="catalog">Voir le catalogue ↗</button></div>
-        <div class="course-grid" id="featured-courses"><div class="empty-state">Chargement des formations…</div></div>
-      </section>
-
-      <section class="content-section hidden" id="view-catalog">
-        <div class="section-heading"><div><div class="eyebrow">CATALOGUE</div><h2>Toutes les formations</h2></div><span class="muted" id="catalog-count"></span></div>
-        <div class="filter-row"><input id="course-search" class="search-input" placeholder="Rechercher une formation…"><select id="category-filter"><option value="">Toutes les catégories</option><option>Informatique</option><option>Programmation</option><option>Bureautique</option><option>Maintenance</option></select></div>
-        <div class="course-grid" id="catalog-courses"></div>
-      </section>
-
-      <section class="content-section hidden" id="view-my-courses">
-        <div class="section-heading"><div><div class="eyebrow">MON PARCOURS</div><h2>Mes apprentissages</h2></div></div>
-        <div class="course-grid" id="enrolled-courses"><div class="empty-state">Connecte-toi pour retrouver tes formations.</div></div>
-      </section>
-
-      <section class="content-section hidden" id="view-classroom">
-        <div class="section-heading"><div><div class="eyebrow">APPRENTISSAGE EN DIRECT</div><h2>Classe virtuelle</h2></div><span class="live-pill"><i></i> EN DIRECT</span></div>
-        <div class="room-layout hidden" id="room-layout">
-          <div><div class="video-stage" id="video-stage"></div>
-            <div class="room-toolbar" id="room-toolbar"><button class="btn btn-outline btn-small" id="toggle-mic">Micro : actif</button><button class="btn btn-outline btn-small" id="toggle-camera">Caméra : active</button><button class="btn btn-outline btn-small teacher-room hidden" id="share-screen">Partager l'écran</button><button class="btn btn-outline btn-small teacher-room hidden" id="end-session">Terminer la séance</button><button class="btn btn-danger btn-small" id="leave-room">Quitter</button></div></div>
-          <aside class="chat-box"><strong id="room-title">Salle</strong><div class="chat-log" id="chat-log"></div><form id="chat-form" class="chat-form"><input id="chat-input" maxlength="1000" placeholder="Écrire un message…" autocomplete="off"><button class="btn btn-primary btn-small" type="submit">Envoyer</button></form></aside>
-        </div>
-        <div class="manage-panel"><h3>Séances à venir et en cours</h3><div id="sessions-upcoming" class="row-list"></div></div>
-        <div class="manage-panel"><h3>Historique des séances</h3><div id="sessions-history" class="row-list"></div></div>
-      </section>
-
-      <section class="content-section hidden" id="view-manage">
-        <div class="section-heading"><div><div class="eyebrow">ESPACE FORMATEUR</div><h2>Gestion des formations</h2></div></div>
-        <div class="manage-panel"><h3>Publier une formation</h3><p>Ajoute une formation au catalogue de KALYTRON Learning.</p>
-          <form id="course-form" class="course-form">
-            <label>Titre<input name="title" required maxlength="100" placeholder="Ex. Initiation à la programmation en C"></label>
-            <label>Catégorie<select name="category"><option>Informatique</option><option>Programmation</option><option>Bureautique</option><option>Maintenance</option></select></label>
-            <label>Description<textarea name="description" required rows="3" placeholder="Présente les objectifs et le contenu…"></textarea></label>
-            <div class="form-pair"><label>Durée<input name="duration" placeholder="Ex. 4 semaines"></label><label>Modalité<select name="mode"><option>En ligne</option><option>Présentiel</option><option>Hybride</option></select></label></div>
-            <button class="btn btn-primary" type="submit">Publier la formation</button>
-          </form>
-        </div>
-        <div class="section-heading compact"><h3>Mes formations</h3></div><div id="managed-courses" class="row-list"></div>
-        <div class="manage-panel"><h3>Contenu et animation</h3><label class="inline-label">Formation concernée<select id="mg-course"></select></label>
-          <div class="mg-grid">
-            <form id="lesson-form" class="course-form"><h4>Ajouter une leçon</h4><input name="title" required maxlength="120" placeholder="Titre de la leçon"><textarea name="body" rows="3" placeholder="Texte de la leçon (optionnel)"></textarea><input name="content_url" placeholder="Lien vidéo / document (optionnel)"><input type="file" name="file"><label class="check"><input type="checkbox" name="published" checked> Publier</label><button class="btn btn-primary btn-small" type="submit">Ajouter</button></form>
-            <form id="session-form" class="course-form"><h4>Programmer une classe virtuelle</h4><input name="title" required maxlength="120" placeholder="Titre de la séance"><input type="datetime-local" name="starts_at" required><input type="number" name="duration_min" min="15" max="480" value="60" aria-label="Durée en minutes"><button class="btn btn-primary btn-small" type="submit">Programmer</button></form>
-            <form id="quiz-form" class="course-form"><h4>Créer un QCM</h4><input name="title" required maxlength="120" placeholder="Titre du QCM"><textarea name="questions" rows="5" required placeholder="Une question par ligne :&#10;Question | choix A ; choix B ; choix C | numéro de la bonne réponse"></textarea><button class="btn btn-primary btn-small" type="submit">Créer le QCM</button></form>
-            <form id="announce-form" class="course-form"><h4>Envoyer une annonce</h4><input name="title" required maxlength="120" placeholder="Titre"><textarea name="body" rows="3" required placeholder="Message aux apprenants inscrits"></textarea><button class="btn btn-primary btn-small" type="submit">Envoyer</button></form>
-          </div>
-          <h4>Leçons de la formation</h4><div id="mg-lessons" class="row-list"></div>
-          <h4>Séances de la formation</h4><div id="mg-sessions" class="row-list"></div>
-          <h4>Suivi des apprenants</h4><div id="mg-learners" class="row-list"></div>
-        </div>
-      </section>
-
-      <section class="content-section hidden" id="view-course"></section>
-
-      <section class="content-section hidden" id="view-notifications"><div class="section-heading"><div><div class="eyebrow">ANNONCES ET RAPPELS</div><h2>Notifications</h2></div></div><div id="notif-list" class="row-list"></div></section>
-
-      <section class="content-section hidden" id="view-admin">
-        <div class="section-heading"><div><div class="eyebrow">SUPERVISION</div><h2>Administration</h2><p class="muted">Les décisions sont contrôlées côté base de données ; les boutons de l’interface ne constituent jamais une autorisation.</p></div></div>
-        <div class="stat-grid" id="admin-stats"></div>
-        <section class="manage-panel owner-only hidden" id="owner-governance">
-          <div class="section-heading compact"><div><div class="eyebrow">GOUVERNANCE</div><h3>Centre de commandement propriétaire</h3></div><span class="live-pill">ACCÈS GLOBAL</span></div>
-          <p class="muted">Vue synthétique des comptes et décisions. Chaque approbation, refus ou changement de rôle est enregistré avec l’auteur, la cible, l’ancien rôle, le nouveau rôle et le motif.</p>
-          <div class="stat-grid" id="owner-governance-summary"></div>
-          <h4>Journal des décisions de rôle</h4><div id="owner-role-audit" class="row-list"></div>
-        </section>
-        <div class="manage-panel"><h3>Demandes de rôle</h3><p class="muted">Les demandes Administrateur sont décidées exclusivement par le propriétaire. Les administrateurs peuvent traiter les demandes Formateur.</p><div id="admin-requests" class="row-list"></div></div>
-        <div class="manage-panel"><div class="section-heading compact"><h3>Gestion des utilisateurs</h3></div><form id="admin-user-search-form" class="filter-row"><input id="admin-user-search" class="search-input" type="search" maxlength="100" placeholder="Rechercher par nom…"><button class="btn btn-primary btn-small" type="submit">Rechercher</button><button class="btn btn-outline btn-small" type="button" data-act="admin-users-clear">Effacer</button></form><div id="admin-users" class="row-list"></div></div>
-      </section>
-
-      <footer><span>© 2026 KALYTRON Learning</span><span>Le savoir devient compétence.</span></footer>
-    </main>
+    <section class="main-area">
+      <header class="topbar"><button id="mobile-menu" class="icon-button">☰</button><div><div class="eyebrow" id="page-eyebrow">VOTRE ESPACE D’APPRENTISSAGE</div><h2 id="page-title">Tableau de bord</h2></div><div class="topbar-actions"><button class="icon-button" data-page="notifications" title="Notifications">♢</button><div class="avatar top-avatar" id="top-avatar">K</div></div></header>
+      <section id="page-content" class="page-content"><div class="loading"><span class="spinner"></span> Chargement de ton espace…</div></section>
+    </section>
   </div>
-
-  <div class="modal-backdrop hidden" id="auth-modal">
-    <div class="modal"><button class="modal-close" id="auth-close">×</button><div class="eyebrow">TON ESPACE D'APPRENTISSAGE</div><h2 id="auth-title">Bienvenue.</h2><p id="auth-subtitle">Connecte-toi pour accéder à ton parcours.</p>
-      <form id="auth-form"><label>Adresse e-mail<input type="email" name="email" required placeholder="nom@exemple.com"></label><label>Mot de passe<input type="password" name="password" required minlength="6" placeholder="Au moins 6 caractères"></label><label class="name-field hidden">Nom complet<input name="full_name" placeholder="Ton nom"></label><label class="name-field hidden">Rôle souhaité<select name="requested_role"><option value="">Apprenant</option><option value="teacher">Demander le rôle Formateur</option><option value="admin">Demander le rôle Administrateur</option></select></label><button class="btn btn-primary full-width" type="submit" id="auth-submit">Se connecter</button></form>
-      <div class="auth-switch"><span id="auth-switch-text">Pas encore de compte ?</span> <button id="auth-switch" class="text-link">Créer un compte</button></div><p class="form-message" id="auth-message"></p>
-    </div>
-  </div>
-  <div class="toast" id="toast"></div>
-  <script type="module" src="/app.js?v=20261211-owner-governance-2"></script>
-  <script type="module" src="/features.js?v=20261211-owner-governance-2"></script>
+  <div id="modal-root"></div>
+  <script type="module" src="/app.js"></script>
 </body>
 </html>

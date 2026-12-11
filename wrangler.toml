@@ -1,22 +1,11 @@
-name = "kalytron-learning"
+name = "kalytron-learning-free"
 main = "worker.js"
-compatibility_date = "2026-12-01"
+compatibility_date = "2026-12-11"
 
 [assets]
 directory = "./public"
 binding = "ASSETS"
-not_found_handling = "single-page-application"
-
-[triggers]
-crons = ["*/5 * * * *"]
+run_worker_first = ["/api/*"]
 
 [vars]
-APP_NAME = "KALYTRON Learning"
-
-# Configure these as Cloudflare Worker secrets (never commit real values):
-# SUPABASE_URL
-# SUPABASE_ANON_KEY
-# SUPABASE_SERVICE_ROLE_KEY (tâche cron uniquement, secret Worker)
-# LIVEKIT_URL
-# LIVEKIT_API_KEY
-# LIVEKIT_API_SECRET
+APP_LABEL = "KALYTRON Learning"

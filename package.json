@@ -1,0 +1,15 @@
+{
+  "name": "kalytron-learning-free",
+  "version": "2.0.0",
+  "private": true,
+  "description": "KALYTRON Learning 2.0 — cours approuvés, communauté, évaluations et classes LiveKit",
+  "devDependencies": {
+    "wrangler": "^4.50.0"
+  },
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "test": "node --test"
+  },
+  "type": "module"
+}
