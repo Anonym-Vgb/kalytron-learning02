@@ -1,104 +1,140 @@
-# KALYTRON Learning
+# KALYTRON Learning — édition corrigée
 
-Nouvelle base de plateforme pédagogique : interface responsive, authentification Supabase, catalogue et inscriptions, gestion de formations pour les formateurs, et salles de classe vidéo LiveKit.
+Plateforme de formation avec authentification Supabase, catalogue, inscriptions, espace formateur, contenus pédagogiques, évaluations, certificats, notifications et classes virtuelles LiveKit.
 
 ## Architecture
 
-- **Frontend** : HTML/CSS/JavaScript natif, servi comme assets statiques Cloudflare.
-- **Supabase** : Auth, PostgreSQL et politiques Row Level Security.
-- **LiveKit** : classes vidéo, audio et partage d'écran.
-- **Cloudflare Workers** : API sécurisée de génération des jetons LiveKit et hébergement des assets.
+- **Frontend** : HTML, CSS et JavaScript natif, servi comme assets Cloudflare.
+- **Supabase** : Auth, PostgreSQL, Row Level Security (RLS), Storage privé et Realtime.
+- **LiveKit** : audio, caméra et partage d'écran.
+- **Cloudflare Worker** : vérification de l'identité, contrôle des droits de séance, génération des jetons, fermeture effective des salles et tâche planifiée de nettoyage des salles expirées.
 
-Aucune clé privée n'est intégrée au frontend.
+La clé `service_role` et la clé secrète LiveKit ne doivent jamais être placées dans le frontend. La clé `SUPABASE_SERVICE_ROLE_KEY` est utilisée exclusivement par la tâche planifiée du Worker pour fermer les salles expirées ; elle doit être enregistrée comme secret Cloudflare. Tu peux y mettre la nouvelle clé secrète Supabase (`sb_secret_…`) ou l'ancienne clé `service_role` si elle est encore activée.
 
-## 1. Préparer Supabase
+## 1. Rôles et privilèges
 
-1. Crée un projet sur https://supabase.com.
-2. Ouvre **SQL Editor** et exécute intégralement `supabase/schema.sql`.
-3. Dans **Project Settings > API**, récupère l'URL du projet et la clé `anon` / publishable.
-4. Ouvre `public/app.js` et remplace :
-   - `https://YOUR_PROJECT_ID.supabase.co`
-   - `YOUR_SUPABASE_ANON_KEY`
-5. Pour le premier compte administrateur, crée ton compte sur la plateforme, puis exécute dans SQL Editor (en remplaçant l'adresse) :
+| Rôle | Droits |
+|---|---|
+| Apprenant | Voir le catalogue, s'inscrire, accéder aux cours auxquels il est inscrit, suivre les leçons, passer les QCM, obtenir ses certificats et rejoindre les séances auxquelles il est inscrit. |
+| Formateur | Tous les droits d'apprenant et gestion de ses propres formations, leçons, séances, QCM, annonces et suivi des apprenants. Il ne peut pas modifier les formations d'un autre formateur. |
+| Administrateur | Gestion globale des formations, utilisateurs non administrateurs, demandes de rôles, séances, statistiques et contenus. Il ne peut pas nommer ou modifier un administrateur ou un propriétaire. |
+| **Propriétaire** | Contrôle global de la plateforme : tous les droits administrateur, gestion des comptes administrateurs et attribution/révocation du rôle propriétaire. Le dernier propriétaire ne peut pas être supprimé par erreur. |
+
+Un utilisateur ne peut jamais s'attribuer lui-même un rôle privilégié depuis le navigateur. Le rôle propriétaire s'attribue uniquement depuis Supabase SQL Editor ou par un propriétaire déjà connecté.
+
+## 2. Préparer Supabase
+
+1. Ouvre le projet Supabase.
+2. Dans **SQL Editor**, exécute intégralement `supabase/schema.sql`. Le script met à niveau les tables, les rôles, les règles RLS, les fonctions RPC et les règles du stockage sans supprimer les données métier.
+3. Dans **Project Settings > API**, vérifie l'URL du projet et la clé publique `anon` / publishable configurées dans `public/app.js`.
+4. Crée ton compte depuis la plateforme et confirme ton adresse e-mail si la confirmation est activée.
+5. Dans SQL Editor, attribue le rôle propriétaire à ton compte. Remplace l'adresse par celle utilisée pour l'inscription :
 
 ```sql
 update public.profiles
-set role = 'admin'
-where id = (select id from auth.users where email = 'ton-adresse@email.com');
+set role = 'owner'
+where id = (
+  select id from auth.users
+  where lower(email) = lower('ton-adresse@email.com')
+);
 ```
 
-Déconnecte-toi puis reconnecte-toi pour charger le rôle.
+Vérifie que la requête a modifié exactement une ligne. Déconnecte-toi puis reconnecte-toi sur KALYTRON Learning. Le menu **Administration** devient accessible avec le rôle **Propriétaire**.
 
-> La clé `anon` / publishable peut être présente dans le navigateur. Ne place jamais la clé `service_role` dans `public/app.js`.
+> Ne donne pas le rôle propriétaire à un compte qui ne doit pas contrôler toute la plateforme. Il est possible d'avoir plusieurs propriétaires, mais conserve au moins un propriétaire de confiance.
 
-## 2. Préparer LiveKit
+## 3. Préparer LiveKit
 
-1. Crée un projet sur https://cloud.livekit.io.
-2. Récupère l'URL serveur, l'API key et l'API secret.
-3. Les clés LiveKit restent côté Cloudflare Worker : ne les mets jamais dans le frontend ou dans Git.
+1. Crée un projet sur [LiveKit Cloud](https://cloud.livekit.io).
+2. Récupère l'URL du serveur, l'API key et l'API secret.
+3. Garde ces valeurs côté Worker uniquement.
 
-Le Worker vérifie le jeton de session Supabase avant de générer un jeton LiveKit limité à une salle.
+Le Worker exige maintenant un `session_id`, puis appelle `get_live_session_token_data` dans Supabase avec le jeton de l'utilisateur. Cette fonction SQL vérifie l'inscription ou le rôle de gestionnaire avant de retourner le nom de salle. Le client ne peut pas choisir le nom de salle ou ses permissions.
 
-## 3. Déployer sur Cloudflare
+- Un apprenant peut publier caméra et micro, recevoir les flux et utiliser le chat applicatif.
+- Un formateur responsable du cours, un administrateur ou un propriétaire peut publier tous les médias, partager l'écran et administrer la salle.
+- Les séances annulées, terminées, trop tôt ou hors de leur fenêtre sont refusées pour tous les rôles. Le jeton expire à la fin de cette fenêtre.
+- Le formateur responsable, l'administrateur ou le propriétaire peut terminer ou annuler une séance ; le Worker met à jour Supabase puis appelle `RoomService/DeleteRoom` pour déconnecter les participants déjà présents. Cette opération utilise le nom de salle récupéré dans la base, jamais celui du navigateur.
+- Une tâche Cloudflare s'exécute toutes les cinq minutes : elle ferme également les salles dont la fenêtre est dépassée, puis marque la fermeture en base. En cas d'indisponibilité de LiveKit, elle réessaie au prochain passage.
 
-Installe Node.js LTS et Wrangler, puis depuis le dossier du projet :
+## 4. Déployer sur Cloudflare
+
+Depuis le dossier du projet :
 
 ```bash
 npm install -g wrangler
 wrangler login
 ```
 
-Ajoute les secrets un par un :
+Configure les secrets (valeurs demandées une par une) :
 
 ```bash
 npx wrangler secret put SUPABASE_URL
 npx wrangler secret put SUPABASE_ANON_KEY
+npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
 npx wrangler secret put LIVEKIT_URL
 npx wrangler secret put LIVEKIT_API_KEY
 npx wrangler secret put LIVEKIT_API_SECRET
 ```
 
-Pour chaque commande, colle la valeur correspondante quand Wrangler la demande.
-
-Déploie :
+Puis déploie :
 
 ```bash
 npx wrangler deploy
 ```
 
-Le fichier `wrangler.toml` configure le dossier `public` comme assets statiques et `worker.js` comme API Worker.
+Le schéma Supabase doit être exécuté avant le déploiement du Worker corrigé, car celui-ci utilise les fonctions SQL `get_live_session_token_data` et `list_live_rooms_to_close`. Le Worker doit être redéployé pour activer les routes `/api/livekit/token`, `/api/livekit/end` et la tâche cron de fermeture automatique. Le secret `SUPABASE_SERVICE_ROLE_KEY` est nécessaire pour cette dernière ; sans lui, les classes restent protégées mais la fermeture automatique périodique ne peut pas fonctionner.
 
-## 4. Fonctionnalités (v2)
+## 5. Fonctionnalités présentes
 
-- **Rôles** : apprenant, formateur, administrateur. À l'inscription (ou depuis l'accueil), on peut demander le rôle formateur/administrateur ; la demande disparaît une fois le rôle accordé par un admin.
-- **Formateur** : crée/publie/dépublie/supprime *ses* formations (jamais celles des autres), ajoute des leçons (texte, lien, fichier de tout type), programme des classes, crée des QCM, envoie des annonces, suit la progression de ses apprenants.
-- **Apprenant** : catalogue, inscription, leçons avec lecteurs intégrés (vidéo, audio, image, PDF, texte, Office, YouTube), progression, QCM corrigés côté serveur, certificat imprimable, notifications.
-- **Classes virtuelles LiveKit** : séances liées à un cours, salle ouverte 15 min avant le début, caméra/micro, partage d'écran (formateur), chat en temps réel avec historique, présence et historique des séances.
-- **Administrateur** : statistiques, validation des demandes de rôle, changement de rôle des utilisateurs.
+- **Formations** : catalogue, recherche, inscriptions, création, publication, dépublication et suppression selon les droits.
+- **Leçons et ressources** : texte, lien, fichier, lecteurs intégrés et progression individuelle.
+- **Évaluations** : QCM à choix multiples, validation des réponses côté serveur et bonnes réponses masquées aux apprenants.
+- **Certificats** : délivrance après achèvement de toutes les leçons publiées et réussite de chaque QCM à au moins 50 %.
+- **Classes virtuelles** : programmation par formation, notifications, ouverture 15 minutes avant le début, salle LiveKit, chat avec historique, présence, annulation et historique complet avec pagination.
+- **Notifications** : nouvelles séances, annonces des formateurs, décisions de demandes de rôle et changements de rôle.
+- **Administration** : statistiques, demandes de rôle, gestion des rôles et supervision des utilisateurs.
+- **Stockage** : bucket `course-files` privé ; lecture réservée aux inscrits et aux personnes qui gèrent le cours.
 
-## 5. Sécurité (corrigée en v2)
+## 6. Points de sécurité importants
 
-- Le Worker ne génère un jeton LiveKit que pour une **séance** (`session_id`) que Supabase autorise pour cet utilisateur (inscrit au cours ou formateur/admin du cours). Plus aucun nom de salle libre.
-- Les apprenants ne peuvent publier que micro et caméra, ne peuvent pas partager l'écran ; seul le formateur du cours est `roomAdmin`.
-- Un formateur ne modifie que ses propres cours, leçons, séances, QCM ; les bonnes réponses des QCM ne sont jamais envoyées au navigateur.
-- Les fichiers de cours sont dans un bucket Supabase **privé** (`course-files`), lisibles uniquement par les inscrits et le formateur.
-- Remarque : les documents Word/Excel/PowerPoint sont affichés via le visionneur Office en ligne de Microsoft (lien signé valable 1 h). Retire cette ligne dans `public/features.js` (`media()`) si tu ne le souhaites pas.
+- Les anciennes policies RLS des tables de la plateforme sont supprimées avant d'être recréées, car plusieurs policies permissives se cumulent avec un OR dans PostgreSQL.
+- Les formateurs ne gèrent que les cours dont `created_by` correspond à leur compte.
+- Seuls les propriétaires peuvent attribuer le rôle administrateur ou propriétaire.
+- Le rôle ne peut pas être modifié directement depuis le navigateur ; les changements passent par une fonction RPC contrôlée.
+- Le nom de salle LiveKit est généré côté base de données et conservé lors des mises à jour.
+- Les jetons LiveKit sont générés uniquement après vérification Supabase ; ils expirent à la fin de la fenêtre de la séance (durée prévue + marge de fermeture). La tâche cron ferme aussi les connexions déjà établies, car l'expiration du jeton ne suffit pas à interrompre une connexion active.
+- Les bonnes réponses QCM ne sont pas accessibles par une requête normale du navigateur.
+- Les fichiers de cours restent dans un bucket privé. Les liens signés expirent après une heure.
 
-## 6. Mise à jour depuis la v1
+## 7. Limites
 
-1. Réexécute `supabase/schema.sql` en entier (il est idempotent). Si une erreur apparaît, copie-la-moi.
-2. Redéploie : `npx wrangler deploy`.
-3. Les anciennes séances sans cours ne seront plus visibles des apprenants : recrée-les depuis « Gestion des cours ».
+- Pas de paiement intégré.
+- Pas de rappels automatiques par e-mail ou SMS ; les notifications sont internes à l'application.
+- Pas d'enregistrement vidéo des classes virtuelles.
+- Les documents Word, Excel et PowerPoint utilisent le visionneur Office en ligne de Microsoft ; leur affichage dépend de la disponibilité de ce service.
+- Les vidéos et fichiers externes restent soumis à la disponibilité de leur hébergeur.
 
-## 7. Limites connues
+## 8. Mise à jour
 
-Pas de paiement (volontairement séparé), pas de rappels automatiques par e-mail/SMS (les notifications sont dans l'application), pas d'enregistrement vidéo des séances. Teste sur plusieurs appareils avant l'ouverture publique.
+1. Sauvegarde le projet Supabase (et exporte les données importantes) avant une migration en production.
+2. Exécute le nouveau `supabase/schema.sql` intégralement dans Supabase SQL Editor.
+3. Vérifie qu'aucune erreur SQL n'est affichée.
+4. Déploie le Worker avec `npx wrangler deploy`.
+5. Déconnecte-toi puis reconnecte-toi pour recharger ton rôle.
+6. Teste les accès avec un compte apprenant, un compte formateur, un compte administrateur et le propriétaire avant d'ouvrir la plateforme.
 
 ## Arborescence
 
 ```text
-public/ (index.html, styles.css, app.js, features.js)
-supabase/schema.sql
+public/
+  index.html
+  styles.css
+  app.js
+  features.js
+supabase/
+  schema.sql
 worker.js
 wrangler.toml
+README.md
 ```

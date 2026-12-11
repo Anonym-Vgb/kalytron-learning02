@@ -4,26 +4,48 @@ const fmt = (d) => new Date(d).toLocaleString("fr-FR", { dateStyle: "medium", ti
 const fail = (e, msg = "Action impossible") => { console.error(e); toast(`${msg} : ${e?.message || e}`); };
 const STATUS = { scheduled: "Programmée", live: "En direct", ended: "Terminée", cancelled: "Annulée" };
 
+async function fetchAllPages(buildQuery, pageSize = 500) {
+  const rows = [];
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await buildQuery().range(from, from + pageSize - 1);
+    if (error) return { data: null, error };
+    rows.push(...(data || []));
+    if (!data || data.length < pageSize) break;
+  }
+  return { data: rows, error: null };
+}
+
 if (sb) {
   let room = null, chatChannel = null, curSession = null, mgCourse = "";
+  let adminUserPage = 0;
+  const ADMIN_USER_PAGE_SIZE = 100;
 
   /* ───── Lecteurs intégrés ───── */
   function media(url, name = "") {
-    const ext = (name || url).split("?")[0].split(".").pop().toLowerCase();
-    const yt = url.match(/(?:youtu\.be\/|v=|embed\/)([\w-]{11})/);
-    if (yt) return `<iframe class="reader-frame" src="https://www.youtube-nocookie.com/embed/${yt[1]}" allowfullscreen></iframe>`;
-    if (["mp4", "webm", "mov", "m4v"].includes(ext)) return `<video class="reader-media" controls src="${esc(url)}"></video>`;
-    if (["mp3", "wav", "m4a", "ogg", "aac"].includes(ext)) return `<audio controls src="${esc(url)}" style="width:100%"></audio>`;
-    if (["png", "jpg", "jpeg", "gif", "webp", "svg"].includes(ext)) return `<img class="reader-media" src="${esc(url)}" alt="">`;
-    if (["pdf", "txt", "md", "csv", "html"].includes(ext)) return `<iframe class="reader-frame" src="${esc(url)}"></iframe>`;
-    if (["doc", "docx", "xls", "xlsx", "ppt", "pptx"].includes(ext)) return `<iframe class="reader-frame" src="https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(url)}"></iframe><p class="tiny-note">Lecture via le visionneur Office en ligne.</p>`;
-    return `<p><a class="btn btn-outline btn-small" href="${esc(url)}" target="_blank" rel="noopener">Ouvrir / télécharger le fichier</a></p>`;
+    let safeUrl;
+    try {
+      const parsed = new URL(String(url), window.location.origin);
+      if (!["http:", "https:"].includes(parsed.protocol)) throw new Error("URL non autorisée");
+      safeUrl = parsed.href;
+    } catch {
+      return '<p class="tiny-note">Cette ressource utilise une adresse non autorisée. Utilise un lien HTTP ou HTTPS.</p>';
+    }
+    const ext = (name || safeUrl).split("?")[0].split(".").pop().toLowerCase();
+    const yt = safeUrl.match(/(?:youtu\.be\/|v=|embed\/)([\w-]{11})/);
+    if (yt) return `<iframe class="reader-frame" src="https://www.youtube-nocookie.com/embed/${yt[1]}" allow="accelerometer; autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>`;
+    if (["mp4", "webm", "mov", "m4v"].includes(ext)) return `<video class="reader-media" controls src="${esc(safeUrl)}"></video>`;
+    if (["mp3", "wav", "m4a", "ogg", "aac"].includes(ext)) return `<audio controls src="${esc(safeUrl)}" style="width:100%"></audio>`;
+    if (["png", "jpg", "jpeg", "gif", "webp", "svg"].includes(ext)) return `<img class="reader-media" src="${esc(safeUrl)}" alt="">`;
+    if (["pdf", "txt", "md", "csv", "html"].includes(ext)) return `<iframe class="reader-frame" src="${esc(safeUrl)}" loading="lazy" referrerpolicy="no-referrer"></iframe>`;
+    if (["doc", "docx", "xls", "xlsx", "ppt", "pptx"].includes(ext)) return `<iframe class="reader-frame" src="https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(safeUrl)}" loading="lazy" referrerpolicy="no-referrer"></iframe><p class="tiny-note">Lecture via le visionneur Office en ligne.</p>`;
+    return `<p><a class="btn btn-outline btn-small" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">Ouvrir / télécharger le fichier</a></p>`;
   }
   async function lessonMedia(l) {
     let html = "";
     if (l.file_path) {
-      const { data } = await sb.storage.from("course-files").createSignedUrl(l.file_path, 3600);
-      if (data?.signedUrl) html += media(data.signedUrl, l.file_path);
+      const { data, error } = await sb.storage.from("course-files").createSignedUrl(l.file_path, 3600);
+      if (error) html += `<p class="tiny-note">Fichier indisponible : ${esc(error.message)}</p>`;
+      else if (data?.signedUrl) html += media(data.signedUrl, l.file_path);
     }
     if (l.content_url) html += media(l.content_url);
     return html;
@@ -32,7 +54,8 @@ if (sb) {
   /* ───── Notifications ───── */
   async function loadNotifs() {
     if (!K.user) return;
-    const { data } = await sb.from("notifications").select("*").order("created_at", { ascending: false }).limit(40);
+    const { data, error } = await sb.from("notifications").select("*").order("created_at", { ascending: false }).limit(40);
+    if (error) return fail(error, "Chargement des notifications");
     const list = data || [], n = list.filter((x) => !x.read).length;
     $("notif-count").textContent = n || "";
     $("notif-list").innerHTML = list.map((x) => `<div class="row ${x.read ? "" : "unread"}"><div><strong>${esc(x.title)}</strong><p>${esc(x.body || "")}</p><small>${fmt(x.created_at)}</small></div>${x.read ? "" : `<button class="btn btn-outline btn-small" data-act="notif-read" data-id="${x.id}">Marquer comme lu</button>`}</div>`).join("") || '<div class="empty-state">Aucune notification.</div>';
@@ -42,11 +65,12 @@ if (sb) {
   async function renderRoleCard() {
     const card = $("role-card");
     if (!K.user || K.profile?.role !== "student") { card.classList.add("hidden"); return; }
-    const { data } = await sb.from("role_requests").select("requested_role").eq("user_id", K.user.id).eq("status", "pending").maybeSingle();
+    const { data, error } = await sb.from("role_requests").select("requested_role").eq("user_id", K.user.id).eq("status", "pending").maybeSingle();
+    if (error) return fail(error, "Chargement de la demande de rôle");
     card.classList.remove("hidden");
     card.innerHTML = data
-      ? `<strong>Demande en cours</strong><p>Ta demande du rôle « ${data.requested_role === "admin" ? "Administrateur" : "Formateur"} » attend la validation d'un administrateur.</p>`
-      : `<strong>Tu souhaites enseigner ou administrer ?</strong><p>Demande l'activation d'un rôle ; un administrateur la validera.</p><div class="inline-form"><select id="role-pick"><option value="teacher">Formateur</option><option value="admin">Administrateur</option></select><button class="btn btn-primary btn-small" data-act="role-request">Envoyer la demande</button></div>`;
+      ? `<strong>Demande en cours</strong><p>Ta demande du rôle « ${data.requested_role === "admin" ? "Administrateur" : "Formateur"} » attend sa validation.</p>`
+      : `<strong>Tu souhaites enseigner ou administrer ?</strong><p>Une demande de formateur est validée par l'administration ; une demande d'administrateur nécessite l'accord du propriétaire.</p><div class="inline-form"><select id="role-pick"><option value="teacher">Formateur</option><option value="admin">Administrateur</option></select><button class="btn btn-primary btn-small" data-act="role-request">Envoyer la demande</button></div>`;
   }
 
   /* ───── Cours : leçons, progression, QCM, certificat ───── */
@@ -57,13 +81,18 @@ if (sb) {
     v.innerHTML = '<div class="empty-state">Chargement…</div>';
     const [c, l, p, q, s, cert] = await Promise.all([
       sb.from("courses").select("*").eq("id", id).single(),
-      sb.from("lessons").select("*").eq("course_id", id).order("position").order("created_at"),
-      sb.from("lesson_progress").select("lesson_id").eq("user_id", K.user.id),
-      sb.from("quizzes").select("id,title").eq("course_id", id),
-      sb.from("live_sessions").select("id,title,starts_at,status").eq("course_id", id).in("status", ["scheduled", "live"]).order("starts_at"),
+      fetchAllPages(() => sb.from("lessons").select("*").eq("course_id", id).order("position").order("created_at").order("id")),
+      fetchAllPages(() => sb.from("lesson_progress").select("lesson_id").eq("user_id", K.user.id).order("lesson_id")),
+      fetchAllPages(() => sb.from("quizzes").select("id,title").eq("course_id", id).order("created_at").order("id")),
+      fetchAllPages(() => sb.from("live_sessions").select("id,title,starts_at,duration_min,status").eq("course_id", id).in("status", ["scheduled", "live"]).order("starts_at").order("id")),
       sb.from("certificates").select("*").eq("course_id", id).eq("user_id", K.user.id).maybeSingle()
     ]);
-    if (c.error) { v.innerHTML = '<div class="empty-state">Cours inaccessible. Inscris-toi d\'abord.</div>'; return; }
+    const failed = [l, p, q, s, cert].find((r) => r.error);
+    if (c.error || failed) {
+      const error = c.error || failed.error;
+      v.innerHTML = '<div class="empty-state">Impossible de charger complètement ce cours. Vérifie ton inscription et les autorisations Supabase.</div>';
+      return fail(error, "Chargement du cours");
+    }
     const lessons = l.data || [], done = new Set((p.data || []).map((x) => x.lesson_id));
     const mine = lessons.filter((x) => x.published), nDone = mine.filter((x) => done.has(x.id)).length;
     const pct = mine.length ? Math.round((nDone / mine.length) * 100) : 0;
@@ -78,7 +107,9 @@ if (sb) {
     v._lessons = lessons; v._done = done; v._title = c.data.title;
   }
   async function showLesson(id) {
-    const v = $("view-course"), l = v._lessons.find((x) => x.id === id), done = v._done.has(id);
+    const v = $("view-course"), l = v._lessons?.find((x) => x.id === id);
+    if (!l) return toast("Cette leçon n'est plus disponible.");
+    const done = v._done.has(id);
     $("reader").innerHTML = `<h3>${esc(l.title)}</h3><div class="lesson-body">${esc(l.body || l.description || "")}</div><div id="lesson-media">Chargement du média…</div>${l.published ? `<button class="btn ${done ? "btn-outline" : "btn-primary"} btn-small" data-act="lesson-toggle" data-id="${id}">${done ? "Marquer comme non terminée" : "Marquer comme terminée"}</button>` : ""}`;
     $("lesson-media").innerHTML = (await lessonMedia(l)) || "";
   }
@@ -89,7 +120,7 @@ if (sb) {
     await openCourse(v.dataset.course); showLesson(id);
   }
   async function openQuiz(id) {
-    const { data, error } = await sb.from("quiz_questions").select("id,prompt,options").eq("quiz_id", id).order("position").order("id");
+    const { data, error } = await fetchAllPages(() => sb.from("quiz_questions").select("id,prompt,options").eq("quiz_id", id).order("position").order("id"));
     if (error) return fail(error);
     $("quiz-box").innerHTML = `<form id="quiz-form-run" data-id="${id}">${(data || []).map((x, i) => `<fieldset><legend>${i + 1}. ${esc(x.prompt)}</legend>${x.options.map((o, j) => `<label class="check"><input type="radio" name="q${i}" value="${j}" required> ${esc(o)}</label>`).join("")}</fieldset>`).join("")}<button class="btn btn-primary btn-small" type="submit">Valider mes réponses</button></form>`;
   }
@@ -103,27 +134,55 @@ if (sb) {
   /* ───── Classes virtuelles ───── */
   async function loadSessions() {
     if (!K.user) return;
-    const { data, error } = await sb.from("live_sessions").select("id,title,starts_at,duration_min,status,course_id,courses(title)").order("starts_at", { ascending: false }).limit(60);
-    if (error) return fail(error, "Chargement des séances");
-    const list = data || [], row = (s, btn) => `<div class="row"><div><strong>${esc(s.title)}</strong><small>${esc(s.courses?.title || "")} · ${fmt(s.starts_at)} · ${s.duration_min} min · <span class="badge ${s.status}">${STATUS[s.status]}</span></small></div>${btn}</div>`;
-    const up = list.filter((s) => ["scheduled", "live"].includes(s.status)).reverse();
+    if (K.isStaff()) {
+      const { error: closeError } = await sb.rpc("close_expired_sessions");
+      if (closeError) console.warn("Clôture des séances expirées :", closeError.message);
+    }
+    const sessionsResult = await fetchAllPages(() => sb.from("live_sessions")
+      .select("id,title,starts_at,duration_min,status,course_id,courses(title)")
+      .order("starts_at", { ascending: false }).order("id", { ascending: false }));
+    if (sessionsResult.error) return fail(sessionsResult.error, "Chargement des séances");
+    const list = sessionsResult.data || [];
+    const expired = (s) => ["scheduled", "live"].includes(s.status)
+      && Date.now() > new Date(s.starts_at).getTime() + (Number(s.duration_min || 60) + 120) * 60000;
+    const effectiveStatus = (s) => expired(s) ? "ended" : s.status;
+    const row = (s, btn) => {
+      const status = effectiveStatus(s);
+      return `<div class="row"><div><strong>${esc(s.title)}</strong><small>${esc(s.courses?.title || "")} · ${fmt(s.starts_at)} · ${s.duration_min} min · <span class="badge ${status}">${STATUS[status]}</span></small></div>${btn}</div>`;
+    };
+    const up = list.filter((s) => ["scheduled", "live"].includes(effectiveStatus(s))).reverse();
     $("sessions-upcoming").innerHTML = up.map((s) => row(s, `<button class="btn btn-primary btn-small" data-act="join" data-id="${s.id}">Rejoindre</button>`)).join("") || '<div class="empty-state">Aucune séance programmée.</div>';
-    const past = list.filter((s) => ["ended", "cancelled"].includes(s.status));
-    const att = await sb.from("session_attendance").select("session_id");
+    const past = list.filter((s) => ["ended", "cancelled"].includes(effectiveStatus(s)));
+    const att = await fetchAllPages(() => sb.from("session_attendance").select("session_id"));
+    if (att.error) return fail(att.error, "Chargement des présences");
     const counts = {}; (att.data || []).forEach((a) => (counts[a.session_id] = (counts[a.session_id] || 0) + 1));
     $("sessions-history").innerHTML = past.map((s) => row(s, K.isStaff() ? `<small>${counts[s.id] || 0} participant(s)</small>` : `<small>${counts[s.id] ? "Suivie" : "Non suivie"}</small>`)).join("") || '<div class="empty-state">Aucune séance passée.</div>';
   }
   const addChat = (m) => {
     const log = $("chat-log"), mine = m.user_id === K.user.id;
-    log.insertAdjacentHTML("beforeend", `<div class="msg ${mine ? "mine" : ""}"><b>${esc(m.author_name || "Participant")}</b> <small>${new Date(m.created_at).toLocaleTimeString("fr-FR", { timeStyle: "short" })}</small><p>${esc(m.body)}</p></div>`);
+    if (!log || !m?.id || log.querySelector(`[data-message-id="${m.id}"]`)) return;
+    log.insertAdjacentHTML("beforeend", `<div class="msg ${mine ? "mine" : ""}" data-message-id="${esc(m.id)}"><b>${esc(m.author_name || "Participant")}</b> <small>${new Date(m.created_at).toLocaleTimeString("fr-FR", { timeStyle: "short" })}</small><p>${esc(m.body)}</p></div>`);
     log.scrollTop = log.scrollHeight;
   };
   async function joinSession(id) {
     if (room) { toast("Quitte d'abord la séance en cours."); return; }
     K.showView("classroom");
-    const { data: { session } } = await sb.auth.getSession();
-    const res = await fetch("/api/livekit/token", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${session.access_token}` }, body: JSON.stringify({ session_id: id }) });
-    const info = await res.json();
+    let authResult;
+    try { authResult = await sb.auth.getSession(); }
+    catch (error) { return fail(error, "Vérification de la connexion"); }
+    const session = authResult?.data?.session;
+    if (authResult?.error || !session?.access_token) { toast("Ta session a expiré. Reconnecte-toi."); return; }
+    let res, info;
+    try {
+      res = await fetch("/api/livekit/token", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${session.access_token}` },
+        body: JSON.stringify({ session_id: id })
+      });
+      info = await res.json();
+    } catch (error) {
+      console.error(error); toast("Le service de classe virtuelle est momentanément inaccessible."); return;
+    }
     if (!res.ok) { toast(info.error || "Impossible de rejoindre la classe."); return; }
     try {
       const { Room, RoomEvent, Track } = await import("https://cdn.jsdelivr.net/npm/livekit-client@2.15.6/dist/livekit-client.esm.mjs");
@@ -131,13 +190,16 @@ if (sb) {
       const stage = $("video-stage"); stage.innerHTML = "";
       room.on(RoomEvent.TrackSubscribed, (track) => {
         const el = track.attach();
-        if (track.kind === "video") { el.autoplay = true; el.playsInline = true; if (track.source === Track.Source.ScreenShare) el.classList.add("screen"); stage.appendChild(el); }
-        else document.body.appendChild(el);
+        if (track.kind === "video") { el.autoplay = true; el.playsInline = true; if (track.source === Track.Source.ScreenShare) el.classList.add("screen"); }
+        // Les éléments audio restent dans la scène : ils seront supprimés au nettoyage.
+        stage.appendChild(el);
       });
       room.on(RoomEvent.TrackUnsubscribed, (track) => track.detach().forEach((e) => e.remove()));
       room.on(RoomEvent.Disconnected, () => cleanupRoom());
       await room.connect(info.serverUrl, info.token);
       try { await room.localParticipant.enableCameraAndMicrophone(); } catch { toast("Caméra ou micro indisponible : tu restes connecté."); }
+      $("toggle-mic").textContent = `Micro : ${room.localParticipant.isMicrophoneEnabled ? "actif" : "coupé"}`;
+      $("toggle-camera").textContent = `Caméra : ${room.localParticipant.isCameraEnabled ? "active" : "coupée"}`;
       const lv = [...room.localParticipant.videoTrackPublications.values()][0]?.videoTrack;
       if (lv) { const el = lv.attach(); el.classList.add("local-video"); stage.appendChild(el); }
       curSession = id; $("room-title").textContent = info.title;
@@ -145,23 +207,31 @@ if (sb) {
       document.querySelectorAll(".teacher-room").forEach((e) => e.classList.toggle("hidden", !info.canManage));
       // chat : historique puis temps réel (protégé par la RLS)
       $("chat-log").innerHTML = "";
-      const hist = await sb.from("session_messages").select("*").eq("session_id", id).order("created_at");
+      const hist = await fetchAllPages(() => sb.from("session_messages").select("*").eq("session_id", id).order("created_at").order("id"));
+      if (hist.error) { await cleanupRoom(); return fail(hist.error, "Chargement de l'historique du chat"); }
       (hist.data || []).forEach(addChat);
-      chatChannel = sb.channel(`chat-${id}`).on("postgres_changes", { event: "INSERT", schema: "public", table: "session_messages", filter: `session_id=eq.${id}` }, (p) => addChat(p.new)).subscribe();
+      chatChannel = sb.channel(`chat-${id}`).on("postgres_changes", { event: "INSERT", schema: "public", table: "session_messages", filter: `session_id=eq.${id}` }, (p) => addChat(p.new)).subscribe((status) => {
+        if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") toast("Le chat temps réel est indisponible ; recharge la salle pour réessayer.");
+      });
       toast("Connecté à la classe !");
     } catch (e) { console.error(e); cleanupRoom(); toast("Connexion à la salle impossible."); }
   }
   async function cleanupRoom() {
     if (chatChannel) { sb.removeChannel(chatChannel); chatChannel = null; }
     if (room) { const r = room; room = null; try { await r.disconnect(); } catch {} }
-    curSession = null; $("video-stage").innerHTML = ""; $("room-layout").classList.add("hidden"); loadSessions();
+    curSession = null; $("video-stage").innerHTML = ""; $("room-layout").classList.add("hidden");
+    $("toggle-mic").textContent = "Micro : actif"; $("toggle-camera").textContent = "Caméra : active";
+    document.querySelectorAll(".teacher-room").forEach((e) => e.classList.add("hidden"));
+    loadSessions();
   }
 
   /* ───── Gestion (formateur / admin) ───── */
   async function renderManage() {
-    const { data, error } = await sb.from("courses").select("id,title,category,published").order("created_at", { ascending: false });
+    const { data, error } = await sb.from("courses").select("id,title,category,published,created_by").order("created_at", { ascending: false });
     if (error) return fail(error);
-    const list = data || [];
+    // Les formations publiées d'autres formateurs restent visibles au catalogue,
+    // mais ne doivent pas apparaître dans l'espace de gestion d'un formateur.
+    const list = K.isAdmin() ? (data || []) : (data || []).filter((c) => c.created_by === K.user?.id);
     $("managed-courses").innerHTML = list.map((c) => `<div class="row"><div><strong>${esc(c.title)}</strong><small>${esc(c.category)} · ${c.published ? "Publiée" : "Brouillon"}</small></div><div class="actions"><button class="btn btn-outline btn-small" data-act="course-toggle" data-id="${c.id}" data-pub="${c.published}">${c.published ? "Dépublier" : "Publier"}</button><button class="btn btn-danger btn-small" data-act="course-del" data-id="${c.id}">Supprimer</button></div></div>`).join("") || '<div class="empty-state">Aucune formation.</div>';
     const sel = $("mg-course"); sel.innerHTML = list.map((c) => `<option value="${c.id}">${esc(c.title)}</option>`).join("");
     if (list.some((c) => c.id === mgCourse)) sel.value = mgCourse; else mgCourse = sel.value;
@@ -170,11 +240,13 @@ if (sb) {
   async function renderMgDetails() {
     if (!mgCourse) { ["mg-lessons", "mg-sessions", "mg-learners"].forEach((i) => ($(i).innerHTML = "")); return; }
     const [l, s, e, p] = await Promise.all([
-      sb.from("lessons").select("id,title,published,file_path").eq("course_id", mgCourse).order("position").order("created_at"),
-      sb.from("live_sessions").select("id,title,starts_at,status").eq("course_id", mgCourse).order("starts_at", { ascending: false }),
-      sb.from("enrollments").select("user_id,profiles(full_name)").eq("course_id", mgCourse),
-      sb.from("lesson_progress").select("user_id,lesson_id")
+      fetchAllPages(() => sb.from("lessons").select("id,title,published,file_path").eq("course_id", mgCourse).order("position").order("created_at").order("id")),
+      fetchAllPages(() => sb.from("live_sessions").select("id,title,starts_at,status").eq("course_id", mgCourse).order("starts_at", { ascending: false }).order("id", { ascending: false })),
+      fetchAllPages(() => sb.from("enrollments").select("user_id,profiles(full_name)").eq("course_id", mgCourse).order("enrolled_at").order("user_id")),
+      fetchAllPages(() => sb.from("lesson_progress").select("user_id,lesson_id").order("lesson_id").order("user_id"))
     ]);
+    const failed = [l, s, e, p].find((r) => r.error);
+    if (failed) return fail(failed.error, "Chargement du contenu de la formation");
     const lessons = l.data || [], ids = new Set(lessons.filter((x) => x.published).map((x) => x.id));
     $("mg-lessons").innerHTML = lessons.map((x) => `<div class="row"><strong>${esc(x.title)}</strong><div class="actions"><button class="btn btn-outline btn-small" data-act="lesson-pub" data-id="${x.id}" data-pub="${x.published}">${x.published ? "Dépublier" : "Publier"}</button><button class="btn btn-danger btn-small" data-act="lesson-del" data-id="${x.id}" data-file="${esc(x.file_path || "")}">Supprimer</button></div></div>`).join("") || '<div class="empty-state">Aucune leçon.</div>';
     $("mg-sessions").innerHTML = (s.data || []).map((x) => `<div class="row"><div><strong>${esc(x.title)}</strong><small>${fmt(x.starts_at)} · ${STATUS[x.status]}</small></div><div class="actions">${["scheduled", "live"].includes(x.status) ? `<button class="btn btn-primary btn-small" data-act="join" data-id="${x.id}">Ouvrir la salle</button><button class="btn btn-outline btn-small" data-act="session-status" data-id="${x.id}" data-status="cancelled">Annuler</button>` : ""}</div></div>`).join("") || '<div class="empty-state">Aucune séance.</div>';
@@ -184,12 +256,46 @@ if (sb) {
 
   /* ───── Administration ───── */
   async function renderAdmin() {
-    if (K.profile?.role !== "admin") return;
-    const [st, rq, us] = await Promise.all([sb.rpc("admin_stats"), sb.from("role_requests").select("id,requested_role,created_at,profiles(full_name)").eq("status", "pending"), sb.from("profiles").select("id,full_name,role").order("created_at", { ascending: false }).limit(200)]);
+    if (!K.isAdmin()) return;
+    const [st, rq, us] = await Promise.all([
+      sb.rpc("admin_stats"),
+      sb.from("role_requests").select("id,requested_role,created_at,profiles(full_name)").eq("status", "pending").order("created_at"),
+      sb.from("profiles").select("id,full_name,role", { count: "exact" })
+        .order("created_at", { ascending: false })
+        .range(adminUserPage * ADMIN_USER_PAGE_SIZE, (adminUserPage + 1) * ADMIN_USER_PAGE_SIZE - 1)
+    ]);
+    if (st.error) return fail(st.error, "Statistiques administrateur");
+    if (rq.error) return fail(rq.error, "Demandes de rôle");
+    if (us.error) return fail(us.error, "Liste des utilisateurs");
     const L = { users: "Utilisateurs", teachers: "Formateurs", courses: "Formations", enrollments: "Inscriptions", sessions: "Séances", certificates: "Certificats" };
-    $("admin-stats").innerHTML = Object.entries(st.data || {}).map(([k, v]) => `<div class="stat"><div><strong>${v}</strong><small>${L[k] || k}</small></div></div>`).join("");
-    $("admin-requests").innerHTML = (rq.data || []).map((r) => `<div class="row"><div><strong>${esc(r.profiles?.full_name || "Utilisateur")}</strong><small>demande : ${r.requested_role === "admin" ? "Administrateur" : "Formateur"}</small></div><div class="actions"><button class="btn btn-primary btn-small" data-act="role-review" data-id="${r.id}" data-ok="true">Approuver</button><button class="btn btn-outline btn-small" data-act="role-review" data-id="${r.id}" data-ok="false">Refuser</button></div></div>`).join("") || '<div class="empty-state">Aucune demande en attente.</div>';
-    $("admin-users").innerHTML = (us.data || []).map((u) => `<div class="row"><strong>${esc(u.full_name || "Sans nom")}</strong>${u.id === K.user.id ? "<small>Toi</small>" : `<select data-act="user-role" data-id="${u.id}">${["student", "teacher", "admin"].map((r) => `<option value="${r}" ${u.role === r ? "selected" : ""}>${{ student: "Apprenant", teacher: "Formateur", admin: "Administrateur" }[r]}</option>`).join("")}</select>`}</div>`).join("");
+    $("admin-stats").innerHTML = Object.entries(st.data || {}).map(([k, v]) => `<div class="stat"><div><strong>${v}</strong><small>${L[k] || esc(k)}</small></div></div>`).join("");
+    $("admin-requests").innerHTML = (rq.data || []).map((r) => {
+      const roleName = r.requested_role === "admin" ? "Administrateur" : "Formateur";
+      const ownerRequired = r.requested_role === "admin" && !K.isOwner();
+      return `<div class="row"><div><strong>${esc(r.profiles?.full_name || "Utilisateur")}</strong><small>demande : ${roleName}${ownerRequired ? " · validation réservée au propriétaire" : ""}</small></div><div class="actions">${ownerRequired ? "" : `<button class="btn btn-primary btn-small" data-act="role-review" data-id="${r.id}" data-ok="true">Approuver</button>`}<button class="btn btn-outline btn-small" data-act="role-review" data-id="${r.id}" data-ok="false">Refuser</button></div></div>`;
+    }).join("") || '<div class="empty-state">Aucune demande en attente.</div>';
+    const roleNames = { student: "Apprenant", teacher: "Formateur", admin: "Administrateur", owner: "Propriétaire" };
+    const totalUsers = us.count ?? (us.data || []).length;
+    const totalPages = Math.max(1, Math.ceil(totalUsers / ADMIN_USER_PAGE_SIZE));
+    const safePage = Math.min(adminUserPage, totalPages - 1);
+    let userRows = us.data || [];
+    if (safePage !== adminUserPage) {
+      adminUserPage = safePage;
+      const refreshed = await sb.from("profiles").select("id,full_name,role", { count: "exact" })
+        .order("created_at", { ascending: false })
+        .range(adminUserPage * ADMIN_USER_PAGE_SIZE, (adminUserPage + 1) * ADMIN_USER_PAGE_SIZE - 1);
+      if (refreshed.error) return fail(refreshed.error, "Liste des utilisateurs");
+      userRows = refreshed.data || [];
+    }
+    $("admin-users").innerHTML = userRows.map((u) => {
+      const protectedTarget = u.id === K.user.id || (!K.isOwner() && ["admin", "owner"].includes(u.role));
+      if (protectedTarget) {
+        return `<div class="row"><div><strong>${esc(u.full_name || "Sans nom")}</strong><small>${roleNames[u.role] || u.role}${u.id === K.user.id ? " · Toi" : " · Compte protégé"}</small></div></div>`;
+      }
+      const roles = K.isOwner() ? ["student", "teacher", "admin", "owner"] : ["student", "teacher"];
+      return `<div class="row"><div><strong>${esc(u.full_name || "Sans nom")}</strong><small>Compte utilisateur</small></div><select data-act="user-role" data-id="${u.id}">${roles.map((r) => `<option value="${r}" ${u.role === r ? "selected" : ""}>${roleNames[r]}</option>`).join("")}</select></div>`;
+    }).join("") || '<div class="empty-state">Aucun utilisateur.</div>';
+    $("admin-users").insertAdjacentHTML("beforeend", `<div class="row admin-pagination"><button class="btn btn-outline btn-small" data-act="admin-users-page" data-page="${Math.max(0, adminUserPage - 1)}" ${adminUserPage === 0 ? "disabled" : ""}>Précédent</button><small>Page ${adminUserPage + 1} / ${totalPages} · ${totalUsers} compte(s)</small><button class="btn btn-outline btn-small" data-act="admin-users-page" data-page="${Math.min(totalPages - 1, adminUserPage + 1)}" ${adminUserPage >= totalPages - 1 ? "disabled" : ""}>Suivant</button></div>`);
   }
 
   /* ───── Événements ───── */
@@ -201,20 +307,48 @@ if (sb) {
       else if (act === "lesson-toggle") await toggleLesson(id);
       else if (act === "quiz-open") await openQuiz(id);
       else if (act === "join") await joinSession(id);
+      else if (act === "admin-users-page") { adminUserPage = Math.max(0, Number(b.dataset.page) || 0); await renderAdmin(); }
       else if (act === "cert-print") printCertificate(b.dataset.code, b.dataset.date);
       else if (act === "cert-get") { const { error } = await sb.rpc("issue_certificate", { p_course: $("view-course").dataset.course }); if (error) return toast(error.message); await openCourse($("view-course").dataset.course); toast("Certificat délivré !"); }
-      else if (act === "notif-read") { await sb.from("notifications").update({ read: true }).eq("id", id); loadNotifs(); }
+      else if (act === "notif-read") { const { error } = await sb.from("notifications").update({ read: true }).eq("id", id); if (error) return fail(error, "Notification"); await loadNotifs(); }
       else if (act === "role-request") { const { error } = await sb.from("role_requests").insert({ user_id: K.user.id, requested_role: $("role-pick").value }); if (error) return fail(error); renderRoleCard(); toast("Demande envoyée."); }
-      else if (act === "role-review") { const { error } = await sb.rpc("review_role_request", { p_id: id, p_approve: b.dataset.ok === "true" }); if (error) return fail(error); renderAdmin(); }
-      else if (act === "course-toggle") { await sb.from("courses").update({ published: b.dataset.pub !== "true" }).eq("id", id); await K.reload(); renderManage(); }
-      else if (act === "course-del") { if (!confirm("Supprimer définitivement cette formation et tout son contenu ?")) return; const { error } = await sb.from("courses").delete().eq("id", id); if (error) return fail(error); await K.reload(); renderManage(); }
-      else if (act === "lesson-pub") { await sb.from("lessons").update({ published: b.dataset.pub !== "true" }).eq("id", id); renderMgDetails(); }
-      else if (act === "lesson-del") { if (!confirm("Supprimer cette leçon ?")) return; if (b.dataset.file) await sb.storage.from("course-files").remove([b.dataset.file]); await sb.from("lessons").delete().eq("id", id); renderMgDetails(); }
-      else if (act === "session-status") { await sb.from("live_sessions").update({ status: b.dataset.status }).eq("id", id); renderMgDetails(); }
+      else if (act === "role-review") { const { error } = await sb.rpc("review_role_request", { p_id: id, p_approve: b.dataset.ok === "true" }); if (error) return fail(error); await renderAdmin(); }
+      else if (act === "course-toggle") { const { error } = await sb.from("courses").update({ published: b.dataset.pub !== "true" }).eq("id", id); if (error) return fail(error); await K.reload(); await renderManage(); }
+      else if (act === "course-del") {
+        if (!confirm("Supprimer définitivement cette formation et tout son contenu ?")) return;
+        const files = await sb.from("lessons").select("file_path").eq("course_id", id);
+        if (files.error) return fail(files.error, "Lecture des ressources");
+        const paths = (files.data || []).map((x) => x.file_path).filter(Boolean);
+        if (paths.length) {
+          const { error: storageError } = await sb.storage.from("course-files").remove(paths);
+          if (storageError) return fail(storageError, "Suppression des ressources");
+        }
+        const { error } = await sb.from("courses").delete().eq("id", id);
+        if (error) return fail(error);
+        await K.reload(); await renderManage();
+      }
+      else if (act === "lesson-pub") { const { error } = await sb.from("lessons").update({ published: b.dataset.pub !== "true" }).eq("id", id); if (error) return fail(error); await renderMgDetails(); }
+      else if (act === "lesson-del") { if (!confirm("Supprimer cette leçon ?")) return; const { error } = await sb.from("lessons").delete().eq("id", id); if (error) return fail(error); if (b.dataset.file) { const { error: fileError } = await sb.storage.from("course-files").remove([b.dataset.file]); if (fileError) console.warn("Fichier orphelin à nettoyer :", fileError.message); } await renderMgDetails(); }
+      else if (act === "session-status") {
+        if (b.dataset.status === "cancelled") {
+          const { data: { session }, error: authError } = await sb.auth.getSession();
+          if (authError || !session?.access_token) return toast("Ta session a expiré. Reconnecte-toi.");
+          const response = await fetch("/api/livekit/end", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${session.access_token}` }, body: JSON.stringify({ session_id: id, status: "cancelled" }) });
+          const result = await response.json(); if (!response.ok) return toast(result.error || "Annulation impossible.");
+        } else {
+          const { error } = await sb.from("live_sessions").update({ status: b.dataset.status }).eq("id", id);
+          if (error) return fail(error);
+        }
+        await renderMgDetails(); await loadSessions();
+      }
     } catch (err) { fail(err); }
   });
   document.addEventListener("change", async (e) => {
-    if (e.target.dataset.act === "user-role") { const { error } = await sb.rpc("set_user_role", { p_user: e.target.dataset.id, p_role: e.target.value }); error ? fail(error) : toast("Rôle mis à jour."); }
+    if (e.target.dataset.act === "user-role") {
+      const { error } = await sb.rpc("set_user_role", { p_user: e.target.dataset.id, p_role: e.target.value });
+      if (error) { fail(error, "Changement de rôle"); await renderAdmin(); }
+      else { toast("Rôle mis à jour."); await renderAdmin(); }
+    }
     if (e.target.id === "mg-course") { mgCourse = e.target.value; renderMgDetails(); }
   });
   document.addEventListener("submit", async (e) => {
@@ -234,32 +368,66 @@ if (sb) {
       }
       const { count } = await sb.from("lessons").select("id", { count: "exact", head: true }).eq("course_id", mgCourse);
       const { error } = await sb.from("lessons").insert({ course_id: mgCourse, title: fd.get("title"), body: fd.get("body") || null, content_url: fd.get("content_url") || null, file_path, position: (count || 0) + 1, published: fd.get("published") === "on" });
-      if (error) return fail(error); f.reset(); renderMgDetails(); toast("Leçon ajoutée.");
+      if (error) { if (file_path) await sb.storage.from("course-files").remove([file_path]); return fail(error); }
+      f.reset(); await renderMgDetails(); toast("Leçon ajoutée.");
     } else if (f.id === "session-form") {
       e.preventDefault(); if (!mgCourse) return toast("Choisis une formation.");
-      const { error } = await sb.from("live_sessions").insert({ course_id: mgCourse, title: fd.get("title"), starts_at: new Date(fd.get("starts_at")).toISOString(), duration_min: Number(fd.get("duration_min")) || 60 });
-      if (error) return fail(error); f.reset(); renderMgDetails(); toast("Séance programmée ; les apprenants sont prévenus.");
+      const startsAt = new Date(fd.get("starts_at"));
+      const duration = Number(fd.get("duration_min")) || 60;
+      if (!Number.isFinite(startsAt.getTime()) || startsAt.getTime() <= Date.now()) return toast("Choisis une date future pour la séance.");
+      if (duration < 15 || duration > 480) return toast("La durée doit être comprise entre 15 et 480 minutes.");
+      const { error } = await sb.from("live_sessions").insert({ course_id: mgCourse, title: fd.get("title"), starts_at: startsAt.toISOString(), duration_min: duration });
+      if (error) return fail(error); f.reset(); await renderMgDetails(); toast("Séance programmée ; les apprenants sont prévenus.");
     } else if (f.id === "quiz-form") {
       e.preventDefault(); if (!mgCourse) return toast("Choisis une formation.");
       const qs = String(fd.get("questions")).split("\n").map((l) => l.trim()).filter(Boolean).map((l) => { const [prompt, opts, ok] = l.split("|").map((x) => x.trim()); const options = (opts || "").split(";").map((x) => x.trim()).filter(Boolean); return { prompt, options, correct: Number(ok) - 1 }; });
       if (!qs.length || qs.some((q) => !q.prompt || q.options.length < 2 || !(q.correct >= 0 && q.correct < q.options.length))) return toast("Format invalide : Question | A ; B ; C | n° de la bonne réponse");
       const quiz = await sb.from("quizzes").insert({ course_id: mgCourse, title: fd.get("title") }).select("id").single(); if (quiz.error) return fail(quiz.error);
       const { error } = await sb.from("quiz_questions").insert(qs.map((q, i) => ({ ...q, quiz_id: quiz.data.id, position: i + 1 })));
-      if (error) return fail(error); f.reset(); toast("QCM créé.");
+      if (error) { await sb.from("quizzes").delete().eq("id", quiz.data.id); return fail(error); }
+      f.reset(); toast("QCM créé.");
     } else if (f.id === "announce-form") {
       e.preventDefault(); if (!mgCourse) return toast("Choisis une formation.");
       const { data, error } = await sb.rpc("notify_course", { p_course: mgCourse, p_title: fd.get("title"), p_body: fd.get("body") });
       if (error) return fail(error); f.reset(); toast(`Annonce envoyée à ${data} apprenant(s).`);
     } else if (f.id === "chat-form") {
-      e.preventDefault(); const input = $("chat-input"), body = input.value.trim(); if (!body || !curSession) return; input.value = "";
-      const { error } = await sb.from("session_messages").insert({ session_id: curSession, body }); if (error) fail(error);
+      e.preventDefault(); const input = $("chat-input"), body = input.value.trim(); if (!body || !curSession) return;
+      const { error } = await sb.from("session_messages").insert({ session_id: curSession, body });
+      if (error) fail(error, "Envoi du message"); else input.value = "";
     }
   });
-  $("toggle-mic").onclick = async () => { if (!room) return; const on = room.localParticipant.isMicrophoneEnabled; await room.localParticipant.setMicrophoneEnabled(!on); $("toggle-mic").textContent = `Micro : ${on ? "coupé" : "actif"}`; };
-  $("toggle-camera").onclick = async () => { if (!room) return; const on = room.localParticipant.isCameraEnabled; await room.localParticipant.setCameraEnabled(!on); $("toggle-camera").textContent = `Caméra : ${on ? "coupée" : "active"}`; };
-  $("share-screen").onclick = async () => { if (!room) return; try { await room.localParticipant.setScreenShareEnabled(!room.localParticipant.isScreenShareEnabled); } catch { toast("Partage d'écran annulé ou indisponible."); } };
+  $("toggle-mic").onclick = async () => {
+    if (!room) return;
+    try { const on = room.localParticipant.isMicrophoneEnabled; await room.localParticipant.setMicrophoneEnabled(!on); $("toggle-mic").textContent = `Micro : ${on ? "coupé" : "actif"}`; }
+    catch { toast("Impossible de modifier le micro."); }
+  };
+  $("toggle-camera").onclick = async () => {
+    if (!room) return;
+    try { const on = room.localParticipant.isCameraEnabled; await room.localParticipant.setCameraEnabled(!on); $("toggle-camera").textContent = `Caméra : ${on ? "coupée" : "active"}`; }
+    catch { toast("Impossible de modifier la caméra."); }
+  };
+  $("share-screen").onclick = async () => {
+    if (!room) return;
+    try { await room.localParticipant.setScreenShareEnabled(!room.localParticipant.isScreenShareEnabled); }
+    catch { toast("Partage d'écran annulé ou indisponible."); }
+  };
   $("leave-room").onclick = () => cleanupRoom();
-  $("end-session").onclick = async () => { if (!curSession || !confirm("Terminer la séance pour tous ?")) return; await sb.from("live_sessions").update({ status: "ended" }).eq("id", curSession); cleanupRoom(); };
+  $("end-session").onclick = async () => {
+    if (!curSession || !confirm("Terminer la séance et déconnecter tous les participants ?")) return;
+    try {
+      const { data: { session }, error: authError } = await sb.auth.getSession();
+      if (authError || !session?.access_token) return toast("Ta session a expiré. Reconnecte-toi.");
+      const response = await fetch("/api/livekit/end", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${session.access_token}` },
+        body: JSON.stringify({ session_id: curSession })
+      });
+      const result = await response.json();
+      if (!response.ok) return toast(result.error || "Impossible de terminer la séance.");
+      toast("Séance terminée. Les participants ont été déconnectés.");
+      await cleanupRoom();
+    } catch (error) { fail(error, "Fin de séance"); }
+  };
 
   K.openCourse = openCourse; K.renderManage = renderManage;
   K.onView = (v) => { if (v === "classroom") loadSessions(); if (v === "notifications") loadNotifs(); if (v === "admin") renderAdmin(); };

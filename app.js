@@ -8,10 +8,15 @@ let authMode = "login";
 const $ = (id) => document.getElementById(id);
 const escapeHtml = (s="") => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const toast = (message) => { const el=$("toast"); el.textContent=message; el.classList.add("show"); setTimeout(()=>el.classList.remove("show"),2800); };
-const isStaff = () => ["admin","teacher"].includes(currentProfile?.role);
-const roleLabel = (role) => role==="admin"?"Administrateur":role==="teacher"?"Formateur":"Apprenant";
+const isAdmin = () => ["admin", "owner"].includes(currentProfile?.role);
+const isOwner = () => currentProfile?.role === "owner";
+const isStaff = () => ["admin", "owner", "teacher"].includes(currentProfile?.role);
+const roleLabel = (role) => ({ owner: "Propriétaire", admin: "Administrateur", teacher: "Formateur", student: "Apprenant" }[role] || "Profil non configuré");
 
 function showView(view) {
+  if (view === "admin" && !isAdmin()) { toast("Accès réservé à l’administration."); return; }
+  if (view === "manage" && !isStaff()) { toast("Accès réservé aux formateurs et au personnel administratif."); return; }
+  if (["my-courses", "classroom", "notifications"].includes(view) && !currentUser) { openAuth(); return; }
   document.querySelectorAll("[id^='view-']").forEach(el=>el.classList.add("hidden"));
   $(`view-${view}`)?.classList.remove("hidden");
   document.querySelectorAll(".nav-item").forEach(el=>el.classList.toggle("active",el.dataset.view===view));
@@ -41,24 +46,45 @@ function updateUserUI() {
   document.querySelectorAll(".teacher-only").forEach(el=>el.classList.toggle("hidden",!isStaff()));
   $("welcome-title").innerHTML=currentUser?`Heureux de te revoir,<br><em>${escapeHtml(name.split(" ")[0])}.</em>`:"Construis tes compétences.<br><em>À ton rythme.</em>";
   $("stat-enrolled").textContent=currentUser?enrolledIds.length:"—";
-  document.querySelectorAll(".admin-only").forEach(el=>el.classList.toggle("hidden",currentProfile?.role!=="admin"));
+  document.querySelectorAll(".admin-only").forEach(el=>el.classList.toggle("hidden",!isAdmin()));
   document.querySelectorAll(".auth-only").forEach(el=>el.classList.toggle("hidden",!currentUser));
   window.dispatchEvent(new Event("kl:profile"));
 }
 async function loadProfile() {
   if(!currentUser){currentProfile=null;enrolledIds=[];updateUserUI();return;}
   const {data,error}=await supabase.from("profiles").select("id,full_name,role").eq("id",currentUser.id).maybeSingle();
-  if(error) console.warn(error);
-  currentProfile=data||{id:currentUser.id,full_name:currentUser.user_metadata?.full_name||"",role:"student"};
-  const {data:rows}=await supabase.from("enrollments").select("course_id").eq("user_id",currentUser.id);
-  enrolledIds=(rows||[]).map(x=>x.course_id);
+  if(error){
+    console.error("Chargement du profil Supabase impossible :", error);
+    currentProfile=null; enrolledIds=[]; updateUserUI();
+    toast("Ton profil ne peut pas être chargé. Vérifie les politiques Supabase et le schéma.");
+    return;
+  }
+  currentProfile=data||null;
+  if(!currentProfile) toast("Profil absent : le déclencheur de création des profils doit être vérifié dans Supabase.");
+  const {data:rows,error:enrollmentError}=await supabase.from("enrollments").select("course_id").eq("user_id",currentUser.id);
+  if(enrollmentError){
+    console.error("Chargement des inscriptions impossible :", enrollmentError);
+    enrolledIds=[]; toast("Impossible de charger tes inscriptions.");
+  } else enrolledIds=(rows||[]).map(x=>x.course_id);
   updateUserUI();
 }
 async function loadCourses() {
   if(!supabase){allCourses=demoCourses;renderAll();return;}
-  const {data,error}=await supabase.from("courses").select("id,title,description,category,duration,mode,created_at").eq("published",true).order("created_at",{ascending:false});
-  if(error){console.error(error);toast("Impossible de charger le catalogue. Vérifie le schéma Supabase.");allCourses=[];}
-  else allCourses=data||[];
+  const fields = "id,title,description,category,duration,mode,published,created_at";
+  const publishedRequest = supabase.from("courses").select(fields).eq("published",true).order("created_at",{ascending:false});
+  const enrolledRequest = enrolledIds.length
+    ? supabase.from("courses").select(fields).in("id", enrolledIds)
+    : Promise.resolve({ data: [], error: null });
+  const [publishedResult, enrolledResult] = await Promise.all([publishedRequest, enrolledRequest]);
+  if(publishedResult.error || enrolledResult.error){
+    console.error(publishedResult.error || enrolledResult.error);
+    toast("Impossible de charger les formations. Vérifie le schéma Supabase.");
+    allCourses=[];
+  } else {
+    const unique = new Map();
+    [...(publishedResult.data||[]), ...(enrolledResult.data||[])].forEach(c=>unique.set(c.id,c));
+    allCourses = [...unique.values()].sort((a,b)=>new Date(b.created_at)-new Date(a.created_at));
+  }
   renderAll();
 }
 const demoCourses=[
@@ -68,16 +94,18 @@ const demoCourses=[
 ];
 function courseCard(c,i=0, enrolled=false) {
   const themes=["","orange","blue","violet"], initials=(c.category||"KL").slice(0,2).toUpperCase();
-  return `<article class="course-card"><div class="course-art ${themes[i%4]}"><span>${escapeHtml(initials)}</span></div><div class="course-body"><div class="course-meta"><span>${escapeHtml(c.category||"Formation")}</span><span>${escapeHtml(c.mode||"À définir")}</span></div><h3>${escapeHtml(c.title)}</h3><p>${escapeHtml(c.description||"Une formation pratique pour développer tes compétences.")}</p><div class="course-foot"><small>${escapeHtml(c.duration||"Durée à définir")}</small><button data-course-action="${enrolled?"open":"enroll"}" data-course-id="${escapeHtml(c.id)}">${enrolled?"Voir le cours":"Découvrir ↗"}</button></div></div></article>`;
+  const alreadyEnrolled = enrolled || enrolledIds.includes(c.id);
+  return `<article class="course-card"><div class="course-art ${themes[i%4]}"><span>${escapeHtml(initials)}</span></div><div class="course-body"><div class="course-meta"><span>${escapeHtml(c.category||"Formation")}</span><span>${escapeHtml(c.mode||"À définir")}</span></div><h3>${escapeHtml(c.title)}</h3><p>${escapeHtml(c.description||"Une formation pratique pour développer tes compétences.")}</p><div class="course-foot"><small>${escapeHtml(c.duration||"Durée à définir")}</small><button data-course-action="${alreadyEnrolled?"open":"enroll"}" data-course-id="${escapeHtml(c.id)}">${alreadyEnrolled?"Voir le cours":"Découvrir ↗"}</button></div></div></article>`;
 }
 function renderAll() {
-  $("stat-courses").textContent=allCourses.length;
-  $("featured-courses").innerHTML=allCourses.length?allCourses.slice(0,3).map(courseCard).join(""):`<div class="empty-state">Le catalogue est prêt à accueillir ses premières formations.${!supabase?" Configure Supabase pour publier les cours.":""}</div>`;
+  const publicCourses = allCourses.filter(c=>c.published !== false);
+  $("stat-courses").textContent=publicCourses.length;
+  $("featured-courses").innerHTML=publicCourses.length?publicCourses.slice(0,3).map(courseCard).join(""):`<div class="empty-state">Le catalogue est prêt à accueillir ses premières formations.${!supabase?" Configure Supabase pour publier les cours.":""}</div>`;
   renderCatalog();renderEnrolled();
 }
 function renderCatalog() {
   const q=($("course-search")?.value||"").toLowerCase(), cat=$("category-filter")?.value||"";
-  const filtered=allCourses.filter(c=>(!cat||c.category===cat)&&(!q||`${c.title} ${c.description} ${c.category}`.toLowerCase().includes(q)));
+  const filtered=allCourses.filter(c=>c.published !== false&&(!cat||c.category===cat)&&(!q||`${c.title} ${c.description} ${c.category}`.toLowerCase().includes(q)));
   $("catalog-count").textContent=`${filtered.length} formation(s)`;
   $("catalog-courses").innerHTML=filtered.length?filtered.map(courseCard).join(""):`<div class="empty-state">Aucune formation ne correspond à cette recherche.</div>`;
 }
@@ -113,10 +141,15 @@ $("auth-switch").onclick=()=>openAuth(authMode==="login"?"signup":"login");
 $("auth-form").addEventListener("submit",async e=>{
   e.preventDefault();if(!supabase){$("auth-message").textContent="Ajoute d'abord l'URL et la clé publique de ton projet Supabase dans public/app.js.";return;}
   const fd=new FormData(e.currentTarget),email=fd.get("email"),password=fd.get("password"),full_name=fd.get("full_name");
-  $("auth-submit").disabled=true;$("auth-message").textContent="Patiente un instant…";
+  $("auth-submit").disabled=true;$("auth-message").textContent="Connexion en cours…";
   let result;
-  if(authMode==="login") result=await supabase.auth.signInWithPassword({email,password});
-  else result=await supabase.auth.signUp({email,password,options:{data:{full_name,requested_role:fd.get("requested_role")||""}}});
+  try {
+    if(authMode==="login") result=await supabase.auth.signInWithPassword({email,password});
+    else result=await supabase.auth.signUp({email,password,options:{data:{full_name,requested_role:fd.get("requested_role")||""}}});
+  } catch(error) {
+    $("auth-message").textContent=error?.message||"Service d'authentification indisponible.";
+    $("auth-submit").disabled=false; return;
+  }
   $("auth-submit").disabled=false;
   if(result.error){$("auth-message").textContent=result.error.message;return;}
   if(authMode==="signup"&&!result.data.session){$("auth-message").textContent="Compte créé. Vérifie ton e-mail pour confirmer ton inscription.";return;}
@@ -127,6 +160,7 @@ $("category-filter").addEventListener("change",renderCatalog);
 $("course-form").addEventListener("submit",async e=>{
   e.preventDefault();if(!isStaff())return;
   const fd=new FormData(e.currentTarget);
+  if(!currentUser || !supabase){toast("Reconnecte-toi avant de publier une formation.");return;}
   const payload={title:fd.get("title"),category:fd.get("category"),description:fd.get("description"),duration:fd.get("duration"),mode:fd.get("mode"),published:true,created_by:currentUser.id};
   const {error}=await supabase.from("courses").insert(payload);
   if(error){toast("Publication impossible : "+error.message);return;}
@@ -135,10 +169,23 @@ $("course-form").addEventListener("submit",async e=>{
 $("mobile-menu").onclick=()=>$("sidebar").classList.toggle("open");
 
 async function init(){
-  if(!CONFIGURED){$("stat-courses").textContent="3";await loadCourses();updateUserUI();return;}
-  const {data:{session}}=await supabase.auth.getSession();currentUser=session?.user||null;
-  supabase.auth.onAuthStateChange(async(_event,session)=>{currentUser=session?.user||null;await loadProfile();await loadCourses();});
+  if(!supabase){$("stat-courses").textContent="3";await loadCourses();updateUserUI();return;}
+  let session=null;
+  try {
+    const result=await supabase.auth.getSession();
+    if(result.error) throw result.error;
+    session=result.data?.session||null;
+  } catch(error) {
+    console.error("Initialisation Auth impossible :",error);
+    toast("Connexion à Supabase impossible. Vérifie ta connexion et la configuration du projet.");
+  }
+  currentUser=session?.user||null;
+  supabase.auth.onAuthStateChange((_event,session)=>{
+    currentUser=session?.user||null;
+    // Ne pas lancer de requêtes Supabase dans le verrou du callback Auth.
+    setTimeout(async()=>{await loadProfile();await loadCourses();},0);
+  });
   await loadProfile();await loadCourses();
 }
-window.KL={sb:supabase,$,toast,escapeHtml,showView,isStaff,get user(){return currentUser},get profile(){return currentProfile},get courses(){return allCourses},get enrolled(){return enrolledIds},reload:async()=>{await loadProfile();await loadCourses();}};
+window.KL={sb:supabase,$,toast,escapeHtml,showView,isStaff,isAdmin,isOwner,get user(){return currentUser},get profile(){return currentProfile},get courses(){return allCourses},get enrolled(){return enrolledIds},reload:async()=>{await loadProfile();await loadCourses();}};
 init();

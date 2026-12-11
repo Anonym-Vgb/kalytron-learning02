@@ -7,12 +7,16 @@ directory = "./public"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
 
+[triggers]
+crons = ["*/5 * * * *"]
+
 [vars]
 APP_NAME = "KALYTRON Learning"
 
 # Configure these as Cloudflare Worker secrets (never commit real values):
 # SUPABASE_URL
 # SUPABASE_ANON_KEY
+# SUPABASE_SERVICE_ROLE_KEY (tâche cron uniquement, secret Worker)
 # LIVEKIT_URL
 # LIVEKIT_API_KEY
 # LIVEKIT_API_SECRET
