@@ -257,23 +257,67 @@ if (sb) {
   /* ───── Administration ───── */
   async function renderAdmin() {
     if (!K.isAdmin()) return;
-    const [st, rq, us] = await Promise.all([
-      sb.rpc("admin_stats"),
-      sb.from("role_requests").select("id,requested_role,created_at,profiles(full_name)").eq("status", "pending").order("created_at"),
-      sb.from("profiles").select("id,full_name,role", { count: "exact" })
+    const isOwner = K.isOwner();
+    const query = ($("admin-user-search")?.value || "").trim();
+    const buildUsersQuery = () => {
+      let q = sb.from("profiles").select("id,full_name,role,created_at", { count: "exact" })
         .order("created_at", { ascending: false })
-        .range(adminUserPage * ADMIN_USER_PAGE_SIZE, (adminUserPage + 1) * ADMIN_USER_PAGE_SIZE - 1)
-    ]);
+        .range(adminUserPage * ADMIN_USER_PAGE_SIZE, (adminUserPage + 1) * ADMIN_USER_PAGE_SIZE - 1);
+      if (query) q = q.ilike("full_name", `%${query}%`);
+      return q;
+    };
+    const tasks = [
+      sb.rpc("admin_stats"),
+      sb.from("role_requests").select("id,user_id,requested_role,created_at,profiles!role_requests_user_id_fkey(full_name)").eq("status", "pending").order("created_at"),
+      buildUsersQuery(),
+      isOwner ? sb.rpc("owner_governance_summary") : Promise.resolve({ data: null, error: null }),
+      isOwner ? sb.rpc("owner_role_audit", { p_limit: 40 }) : Promise.resolve({ data: [], error: null })
+    ];
+    const [st, rq, us, ownerSummary, audit] = await Promise.all(tasks);
     if (st.error) return fail(st.error, "Statistiques administrateur");
     if (rq.error) return fail(rq.error, "Demandes de rôle");
     if (us.error) return fail(us.error, "Liste des utilisateurs");
-    const L = { users: "Utilisateurs", teachers: "Formateurs", courses: "Formations", enrollments: "Inscriptions", sessions: "Séances", certificates: "Certificats" };
-    $("admin-stats").innerHTML = Object.entries(st.data || {}).map(([k, v]) => `<div class="stat"><div><strong>${v}</strong><small>${L[k] || esc(k)}</small></div></div>`).join("");
+    if (ownerSummary.error) return fail(ownerSummary.error, "Centre de gouvernance propriétaire");
+    if (audit.error) return fail(audit.error, "Historique des décisions de rôle");
+
+    const L = {
+      users: "Utilisateurs", students: "Apprenants", teachers: "Formateurs",
+      admins: "Administrateurs", owners: "Propriétaires", pending_roles: "Demandes à traiter",
+      courses: "Formations", enrollments: "Inscriptions", sessions: "Séances", certificates: "Certificats"
+    };
+    $("admin-stats").innerHTML = Object.entries(st.data || {}).map(([k, v]) =>
+      `<div class="stat"><div><strong>${Number(v) || 0}</strong><small>${L[k] || esc(k)}</small></div></div>`
+    ).join("");
+
+    if (isOwner) {
+      const summary = ownerSummary.data || {};
+      const summaryLabels = [
+        ["users", "Comptes"], ["owners", "Propriétaires"], ["admins", "Administrateurs"],
+        ["teachers", "Formateurs"], ["students", "Apprenants"],
+        ["pending_teacher_requests", "Demandes formateur"], ["pending_admin_requests", "Demandes administrateur"]
+      ];
+      $("owner-governance-summary").innerHTML = summaryLabels.map(([key, label]) =>
+        `<div class="stat"><div><strong>${Number(summary[key]) || 0}</strong><small>${label}</small></div></div>`
+      ).join("");
+      const actionLabels = { request_approved: "Demande approuvée", request_rejected: "Demande refusée", role_changed: "Rôle modifié" };
+      const roleNames = { student: "Apprenant", teacher: "Formateur", admin: "Administrateur", owner: "Propriétaire" };
+      $("owner-role-audit").innerHTML = (audit.data || []).map((a) => {
+        const from = roleNames[a.previous_role] || a.previous_role || "—";
+        const to = roleNames[a.new_role] || a.new_role || "—";
+        return `<div class="row audit-row"><div><strong>${esc(actionLabels[a.action] || a.action)}</strong><small>${esc(a.target_name || "Utilisateur")} · ${esc(from)} → ${esc(to)}</small><small>Décision par ${esc(a.actor_name || "Propriétaire")} · ${esc(fmt(a.created_at))}</small>${a.reason ? `<small>Motif : ${esc(a.reason)}</small>` : ""}</div></div>`;
+      }).join("") || '<div class="empty-state">Aucune décision enregistrée pour le moment.</div>';
+    }
+
     $("admin-requests").innerHTML = (rq.data || []).map((r) => {
       const roleName = r.requested_role === "admin" ? "Administrateur" : "Formateur";
-      const ownerRequired = r.requested_role === "admin" && !K.isOwner();
-      return `<div class="row"><div><strong>${esc(r.profiles?.full_name || "Utilisateur")}</strong><small>demande : ${roleName}${ownerRequired ? " · validation réservée au propriétaire" : ""}</small></div><div class="actions">${ownerRequired ? "" : `<button class="btn btn-primary btn-small" data-act="role-review" data-id="${r.id}" data-ok="true">Approuver</button>`}<button class="btn btn-outline btn-small" data-act="role-review" data-id="${r.id}" data-ok="false">Refuser</button></div></div>`;
+      const ownerRequired = r.requested_role === "admin" && !isOwner;
+      const name = r.profiles?.full_name || "Utilisateur sans nom";
+      const actions = ownerRequired
+        ? '<small class="permission-note">Décision réservée au propriétaire.</small>'
+        : `<div class="actions"><button class="btn btn-primary btn-small" data-act="role-review" data-id="${r.id}" data-ok="true">Approuver</button><button class="btn btn-outline btn-small" data-act="role-review" data-id="${r.id}" data-ok="false">Refuser</button></div>`;
+      return `<div class="row"><div><strong>${esc(name)}</strong><small>Demande : ${roleName} · ${esc(fmt(r.created_at))}</small><small>ID : ${esc(String(r.user_id).slice(0, 8))}…</small></div>${actions}</div>`;
     }).join("") || '<div class="empty-state">Aucune demande en attente.</div>';
+
     const roleNames = { student: "Apprenant", teacher: "Formateur", admin: "Administrateur", owner: "Propriétaire" };
     const totalUsers = us.count ?? (us.data || []).length;
     const totalPages = Math.max(1, Math.ceil(totalUsers / ADMIN_USER_PAGE_SIZE));
@@ -281,20 +325,19 @@ if (sb) {
     let userRows = us.data || [];
     if (safePage !== adminUserPage) {
       adminUserPage = safePage;
-      const refreshed = await sb.from("profiles").select("id,full_name,role", { count: "exact" })
-        .order("created_at", { ascending: false })
-        .range(adminUserPage * ADMIN_USER_PAGE_SIZE, (adminUserPage + 1) * ADMIN_USER_PAGE_SIZE - 1);
+      const refreshed = await buildUsersQuery();
       if (refreshed.error) return fail(refreshed.error, "Liste des utilisateurs");
       userRows = refreshed.data || [];
     }
     $("admin-users").innerHTML = userRows.map((u) => {
-      const protectedTarget = u.id === K.user.id || (!K.isOwner() && ["admin", "owner"].includes(u.role));
+      const protectedTarget = u.id === K.user.id || (!isOwner && ["admin", "owner"].includes(u.role));
+      const accountId = `${String(u.id).slice(0, 8)}…`;
       if (protectedTarget) {
-        return `<div class="row"><div><strong>${esc(u.full_name || "Sans nom")}</strong><small>${roleNames[u.role] || u.role}${u.id === K.user.id ? " · Toi" : " · Compte protégé"}</small></div></div>`;
+        return `<div class="row"><div><strong>${esc(u.full_name || "Sans nom")}</strong><small>${roleNames[u.role] || u.role}${u.id === K.user.id ? " · Ton compte" : " · Compte protégé"}</small><small>ID : ${esc(accountId)}</small></div></div>`;
       }
-      const roles = K.isOwner() ? ["student", "teacher", "admin", "owner"] : ["student", "teacher"];
-      return `<div class="row"><div><strong>${esc(u.full_name || "Sans nom")}</strong><small>Compte utilisateur</small></div><select data-act="user-role" data-id="${u.id}">${roles.map((r) => `<option value="${r}" ${u.role === r ? "selected" : ""}>${roleNames[r]}</option>`).join("")}</select></div>`;
-    }).join("") || '<div class="empty-state">Aucun utilisateur.</div>';
+      const roles = isOwner ? ["student", "teacher", "admin", "owner"] : ["student", "teacher"];
+      return `<div class="row"><div><strong>${esc(u.full_name || "Sans nom")}</strong><small>${roleNames[u.role] || u.role} · ID : ${esc(accountId)}</small></div><select aria-label="Modifier le rôle de ${esc(u.full_name || "cet utilisateur")}" data-act="user-role" data-id="${u.id}" data-current-role="${u.role}">${roles.map((r) => `<option value="${r}" ${u.role === r ? "selected" : ""}>${roleNames[r]}</option>`).join("")}</select></div>`;
+    }).join("") || '<div class="empty-state">Aucun compte ne correspond à cette recherche.</div>';
     $("admin-users").insertAdjacentHTML("beforeend", `<div class="row admin-pagination"><button class="btn btn-outline btn-small" data-act="admin-users-page" data-page="${Math.max(0, adminUserPage - 1)}" ${adminUserPage === 0 ? "disabled" : ""}>Précédent</button><small>Page ${adminUserPage + 1} / ${totalPages} · ${totalUsers} compte(s)</small><button class="btn btn-outline btn-small" data-act="admin-users-page" data-page="${Math.min(totalPages - 1, adminUserPage + 1)}" ${adminUserPage >= totalPages - 1 ? "disabled" : ""}>Suivant</button></div>`);
   }
 
@@ -308,11 +351,28 @@ if (sb) {
       else if (act === "quiz-open") await openQuiz(id);
       else if (act === "join") await joinSession(id);
       else if (act === "admin-users-page") { adminUserPage = Math.max(0, Number(b.dataset.page) || 0); await renderAdmin(); }
+      else if (act === "admin-users-clear") { $("admin-user-search").value = ""; adminUserPage = 0; await renderAdmin(); }
       else if (act === "cert-print") printCertificate(b.dataset.code, b.dataset.date);
       else if (act === "cert-get") { const { error } = await sb.rpc("issue_certificate", { p_course: $("view-course").dataset.course }); if (error) return toast(error.message); await openCourse($("view-course").dataset.course); toast("Certificat délivré !"); }
       else if (act === "notif-read") { const { error } = await sb.from("notifications").update({ read: true }).eq("id", id); if (error) return fail(error, "Notification"); await loadNotifs(); }
       else if (act === "role-request") { const { error } = await sb.from("role_requests").insert({ user_id: K.user.id, requested_role: $("role-pick").value }); if (error) return fail(error); renderRoleCard(); toast("Demande envoyée."); }
-      else if (act === "role-review") { const { error } = await sb.rpc("review_role_request", { p_id: id, p_approve: b.dataset.ok === "true" }); if (error) return fail(error); await renderAdmin(); }
+      else if (act === "role-review") {
+        const approve = b.dataset.ok === "true";
+        let note = "";
+        if (K.isOwner()) {
+          const entered = prompt(approve ? "Note facultative pour cette approbation :" : "Motif du refus (4 caractères minimum) :", "");
+          if (entered === null) return;
+          note = entered.trim();
+          if (!approve && note.length < 4) return toast("Le refus doit comporter un motif d’au moins quatre caractères.");
+        }
+        b.disabled = true;
+        const result = K.isOwner()
+          ? await sb.rpc("owner_review_role_request", { p_id: id, p_approve: approve, p_note: note })
+          : await sb.rpc("review_role_request", { p_id: id, p_approve: approve });
+        if (result.error) { b.disabled = false; return fail(result.error, approve ? "Approbation de la demande" : "Refus de la demande"); }
+        toast(approve ? "Demande approuvée et décision enregistrée." : "Demande refusée et décision enregistrée.");
+        await renderAdmin();
+      }
       else if (act === "course-toggle") { const { error } = await sb.from("courses").update({ published: b.dataset.pub !== "true" }).eq("id", id); if (error) return fail(error); await K.reload(); await renderManage(); }
       else if (act === "course-del") {
         if (!confirm("Supprimer définitivement cette formation et tout son contenu ?")) return;
@@ -345,15 +405,37 @@ if (sb) {
   });
   document.addEventListener("change", async (e) => {
     if (e.target.dataset.act === "user-role") {
-      const { error } = await sb.rpc("set_user_role", { p_user: e.target.dataset.id, p_role: e.target.value });
-      if (error) { fail(error, "Changement de rôle"); await renderAdmin(); }
-      else { toast("Rôle mis à jour."); await renderAdmin(); }
+      const select = e.target;
+      const previousRole = select.dataset.currentRole;
+      const nextRole = select.value;
+      if (nextRole === previousRole) return;
+      if (!confirm(`Confirmer le changement de rôle : ${previousRole} → ${nextRole} ?`)) {
+        select.value = previousRole;
+        return;
+      }
+      select.disabled = true;
+      let result;
+      if (K.isOwner()) {
+        const reason = prompt("Motif obligatoire (4 caractères minimum) pour le journal de gouvernance :", "");
+        if (reason === null) { select.value = previousRole; select.disabled = false; return; }
+        if (reason.trim().length < 4) {
+          toast("Le motif doit comporter au moins quatre caractères.");
+          select.value = previousRole; select.disabled = false; return;
+        }
+        result = await sb.rpc("owner_set_user_role", { p_user: select.dataset.id, p_role: nextRole, p_reason: reason.trim() });
+      } else {
+        result = await sb.rpc("set_user_role", { p_user: select.dataset.id, p_role: nextRole });
+      }
+      if (result.error) { fail(result.error, "Changement de rôle"); select.disabled = false; await renderAdmin(); }
+      else { toast("Rôle mis à jour et décision enregistrée."); await renderAdmin(); }
     }
     if (e.target.id === "mg-course") { mgCourse = e.target.value; renderMgDetails(); }
   });
   document.addEventListener("submit", async (e) => {
     const f = e.target, fd = new FormData(f);
-    if (f.id === "quiz-form-run") {
+    if (f.id === "admin-user-search-form") {
+      e.preventDefault(); adminUserPage = 0; await renderAdmin();
+    } else if (f.id === "quiz-form-run") {
       e.preventDefault();
       const n = f.querySelectorAll("fieldset").length, answers = Array.from({ length: n }, (_, i) => Number(fd.get(`q${i}`)));
       const { data, error } = await sb.rpc("submit_quiz", { p_quiz: f.dataset.id, p_answers: answers });

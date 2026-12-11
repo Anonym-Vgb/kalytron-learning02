@@ -13,3 +13,15 @@
 .mg-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;margin:14px 0}.mg-grid h4{margin:0}.check{display:flex;align-items:center;gap:6px}.inline-label{display:grid;gap:4px;max-width:420px}.inline-form{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .role-card{background:var(--white);border:1px solid var(--line);border-left:4px solid var(--lime);border-radius:14px;padding:14px 18px;margin:0 0 18px}.role-card p{margin:4px 0;color:var(--muted)}.stat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:16px}.result{font-size:16px}fieldset{border:1px solid var(--line);border-radius:10px;margin:8px 0}
 @media(max-width:900px){.course-layout,.room-layout{grid-template-columns:1fr}}
+
+
+/* Centre de gouvernance propriétaire */
+#owner-governance { border-color: rgba(201, 154, 77, .45); }
+#owner-governance .section-heading { align-items: center; }
+#owner-governance-summary { margin: 16px 0 22px; }
+#owner-governance-summary .stat { min-width: 120px; }
+.audit-row { align-items: flex-start; }
+.audit-row > div { display: grid; gap: 4px; }
+.audit-row small, .permission-note { color: var(--muted, #7a8493); }
+#admin-user-search-form { margin: 12px 0 16px; }
+#admin-user-search-form .search-input { flex: 1 1 220px; min-width: 140px; }

@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/styles.css?v=20261211-owner-governance-2">
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
@@ -107,7 +107,18 @@
 
       <section class="content-section hidden" id="view-notifications"><div class="section-heading"><div><div class="eyebrow">ANNONCES ET RAPPELS</div><h2>Notifications</h2></div></div><div id="notif-list" class="row-list"></div></section>
 
-      <section class="content-section hidden" id="view-admin"><div class="section-heading"><div><div class="eyebrow">SUPERVISION</div><h2>Administration</h2></div></div><div class="stat-grid" id="admin-stats"></div><div class="manage-panel"><h3>Demandes de rôle</h3><div id="admin-requests" class="row-list"></div></div><div class="manage-panel"><h3>Utilisateurs</h3><div id="admin-users" class="row-list"></div></div></section>
+      <section class="content-section hidden" id="view-admin">
+        <div class="section-heading"><div><div class="eyebrow">SUPERVISION</div><h2>Administration</h2><p class="muted">Les décisions sont contrôlées côté base de données ; les boutons de l’interface ne constituent jamais une autorisation.</p></div></div>
+        <div class="stat-grid" id="admin-stats"></div>
+        <section class="manage-panel owner-only hidden" id="owner-governance">
+          <div class="section-heading compact"><div><div class="eyebrow">GOUVERNANCE</div><h3>Centre de commandement propriétaire</h3></div><span class="live-pill">ACCÈS GLOBAL</span></div>
+          <p class="muted">Vue synthétique des comptes et décisions. Chaque approbation, refus ou changement de rôle est enregistré avec l’auteur, la cible, l’ancien rôle, le nouveau rôle et le motif.</p>
+          <div class="stat-grid" id="owner-governance-summary"></div>
+          <h4>Journal des décisions de rôle</h4><div id="owner-role-audit" class="row-list"></div>
+        </section>
+        <div class="manage-panel"><h3>Demandes de rôle</h3><p class="muted">Les demandes Administrateur sont décidées exclusivement par le propriétaire. Les administrateurs peuvent traiter les demandes Formateur.</p><div id="admin-requests" class="row-list"></div></div>
+        <div class="manage-panel"><div class="section-heading compact"><h3>Gestion des utilisateurs</h3></div><form id="admin-user-search-form" class="filter-row"><input id="admin-user-search" class="search-input" type="search" maxlength="100" placeholder="Rechercher par nom…"><button class="btn btn-primary btn-small" type="submit">Rechercher</button><button class="btn btn-outline btn-small" type="button" data-act="admin-users-clear">Effacer</button></form><div id="admin-users" class="row-list"></div></div>
+      </section>
 
       <footer><span>© 2026 KALYTRON Learning</span><span>Le savoir devient compétence.</span></footer>
     </main>
@@ -120,7 +131,7 @@
     </div>
   </div>
   <div class="toast" id="toast"></div>
-  <script type="module" src="/app.js"></script>
-  <script type="module" src="/features.js"></script>
+  <script type="module" src="/app.js?v=20261211-owner-governance-2"></script>
+  <script type="module" src="/features.js?v=20261211-owner-governance-2"></script>
 </body>
 </html>

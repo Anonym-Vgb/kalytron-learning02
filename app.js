@@ -47,6 +47,7 @@ function updateUserUI() {
   $("welcome-title").innerHTML=currentUser?`Heureux de te revoir,<br><em>${escapeHtml(name.split(" ")[0])}.</em>`:"Construis tes compétences.<br><em>À ton rythme.</em>";
   $("stat-enrolled").textContent=currentUser?enrolledIds.length:"—";
   document.querySelectorAll(".admin-only").forEach(el=>el.classList.toggle("hidden",!isAdmin()));
+  document.querySelectorAll(".owner-only").forEach(el=>el.classList.toggle("hidden",!isOwner()));
   document.querySelectorAll(".auth-only").forEach(el=>el.classList.toggle("hidden",!currentUser));
   window.dispatchEvent(new Event("kl:profile"));
 }

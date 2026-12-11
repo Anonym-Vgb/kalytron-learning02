@@ -1,6 +1,10 @@
-# KALYTRON Learning — édition corrigée
+# KALYTRON Learning — version 2.1.0
 
 Plateforme de formation avec authentification Supabase, catalogue, inscriptions, espace formateur, contenus pédagogiques, évaluations, certificats, notifications et classes virtuelles LiveKit.
+
+## Version 2.1.0 — Gouvernance propriétaire
+
+Cette version corrige le flux d'approbation et de changement de rôle. Elle ajoute une migration ciblée, un diagnostic SQL, une console de gouvernance propriétaire et un journal d'audit. Consulte `RAPPORT_GOUVERNANCE_PROPRIETAIRE.md`.
 
 ## Architecture
 
@@ -18,7 +22,7 @@ La clé `service_role` et la clé secrète LiveKit ne doivent jamais être plac�
 | Apprenant | Voir le catalogue, s'inscrire, accéder aux cours auxquels il est inscrit, suivre les leçons, passer les QCM, obtenir ses certificats et rejoindre les séances auxquelles il est inscrit. |
 | Formateur | Tous les droits d'apprenant et gestion de ses propres formations, leçons, séances, QCM, annonces et suivi des apprenants. Il ne peut pas modifier les formations d'un autre formateur. |
 | Administrateur | Gestion globale des formations, utilisateurs non administrateurs, demandes de rôles, séances, statistiques et contenus. Il ne peut pas nommer ou modifier un administrateur ou un propriétaire. |
-| **Propriétaire** | Contrôle global de la plateforme : tous les droits administrateur, gestion des comptes administrateurs et attribution/révocation du rôle propriétaire. Le dernier propriétaire ne peut pas être supprimé par erreur. |
+| **Propriétaire** | Contrôle global de la plateforme : tous les droits administrateur, gestion des comptes administrateurs et attribution/révocation du rôle propriétaire. Le dernier propriétaire ne peut pas être rétrogradé. Les décisions sont inscrites dans un journal d’audit. |
 
 Un utilisateur ne peut jamais s'attribuer lui-même un rôle privilégié depuis le navigateur. Le rôle propriétaire s'attribue uniquement depuis Supabase SQL Editor ou par un propriétaire déjà connecté.
 
@@ -94,6 +98,7 @@ Le schéma Supabase doit être exécuté avant le déploiement du Worker corrig�
 - **Classes virtuelles** : programmation par formation, notifications, ouverture 15 minutes avant le début, salle LiveKit, chat avec historique, présence, annulation et historique complet avec pagination.
 - **Notifications** : nouvelles séances, annonces des formateurs, décisions de demandes de rôle et changements de rôle.
 - **Administration** : statistiques, demandes de rôle, gestion des rôles et supervision des utilisateurs.
+- **Gouvernance propriétaire** : centre de commandement, compteurs par rôle, recherche paginée des utilisateurs, décisions réservées au propriétaire et historique d'audit consultable.
 - **Stockage** : bucket `course-files` privé ; lecture réservée aux inscrits et aux personnes qui gèrent le cours.
 
 ## 6. Points de sécurité importants
@@ -101,7 +106,11 @@ Le schéma Supabase doit être exécuté avant le déploiement du Worker corrig�
 - Les anciennes policies RLS des tables de la plateforme sont supprimées avant d'être recréées, car plusieurs policies permissives se cumulent avec un OR dans PostgreSQL.
 - Les formateurs ne gèrent que les cours dont `created_by` correspond à leur compte.
 - Seuls les propriétaires peuvent attribuer le rôle administrateur ou propriétaire.
-- Le rôle ne peut pas être modifié directement depuis le navigateur ; les changements passent par une fonction RPC contrôlée.
+- Le rôle ne peut pas être modifié directement depuis le navigateur ; les changements passent par des fonctions RPC dédiées et contrôlées (`owner_set_user_role`, `owner_review_role_request`).
+- Le propriétaire dispose d'un centre de gouvernance avec recherche des comptes, synthèse des rôles, motif obligatoire lors d'un changement de rôle et journal des décisions.
+- Toute demande de rôle Administrateur — approbation comme refus — est réservée au propriétaire. Les administrateurs peuvent traiter les demandes Formateur.
+- Les colonnes `reviewed_at`, `reviewed_by` et `decision_note` conservent le traitement des demandes. La table `role_change_audit` conserve l'auteur, la cible, les rôles avant/après, le motif et l'horodatage.
+- Les droits SQL directs sur `profiles.role` restent volontairement retirés : seul le code SQL `SECURITY DEFINER` validé peut modifier un rôle. La RLS ne remplace donc pas l'autorisation métier.
 - Le nom de salle LiveKit est généré côté base de données et conservé lors des mises à jour.
 - Les jetons LiveKit sont générés uniquement après vérification Supabase ; ils expirent à la fin de la fenêtre de la séance (durée prévue + marge de fermeture). La tâche cron ferme aussi les connexions déjà établies, car l'expiration du jeton ne suffit pas à interrompre une connexion active.
 - Les bonnes réponses QCM ne sont pas accessibles par une requête normale du navigateur.
@@ -121,8 +130,38 @@ Le schéma Supabase doit être exécuté avant le déploiement du Worker corrig�
 2. Exécute le nouveau `supabase/schema.sql` intégralement dans Supabase SQL Editor.
 3. Vérifie qu'aucune erreur SQL n'est affichée.
 4. Déploie le Worker avec `npx wrangler deploy`.
-5. Déconnecte-toi puis reconnecte-toi pour recharger ton rôle.
-6. Teste les accès avec un compte apprenant, un compte formateur, un compte administrateur et le propriétaire avant d'ouvrir la plateforme.
+5. Exécute `supabase/diagnostic_owner_permissions.sql` après avoir remplacé l'adresse e-mail pour vérifier le rôle, les RPC et les privilèges.
+6. Vérifie dans Supabase que le profil est bien `owner` et que les nouvelles RPC existent (voir la section « Vérifications propriétaire » ci-dessous).
+7. Déconnecte-toi puis reconnecte-toi pour recharger ton rôle ; fais aussi un rechargement forcé du navigateur (`Ctrl` + `Maj` + `R`) pour charger les nouveaux scripts.
+8. Teste les accès avec un compte apprenant, un compte formateur, un compte administrateur et le propriétaire avant d'ouvrir la plateforme.
+
+## Vérifications propriétaire
+
+Dans Supabase > SQL Editor, remplace l'adresse puis vérifie que le compte a bien le rôle propriétaire :
+
+```sql
+select p.id, u.email, p.role
+from public.profiles p
+join auth.users u on u.id = p.id
+where lower(u.email) = lower('ton-adresse@email.com');
+```
+
+Le résultat doit contenir exactement une ligne avec `role = 'owner'`. Tu peux aussi vérifier que les fonctions d'administration ont été installées :
+
+```sql
+select routine_name
+from information_schema.routines
+where routine_schema = 'public'
+  and routine_name in (
+    'owner_set_user_role', 'owner_review_role_request',
+    'owner_role_audit', 'owner_governance_summary'
+  )
+order by routine_name;
+```
+
+Quatre fonctions doivent apparaître. Dans l'interface, ouvre **Administration** : le propriétaire doit voir le centre de gouvernance, les demandes, la recherche des utilisateurs et l'historique. Après chaque test de changement de rôle, l'événement correspondant doit apparaître dans le journal.
+
+> Important : exécuter le SQL ne transforme pas automatiquement le compte courant en propriétaire. L'attribution initiale doit être faite depuis SQL Editor par un opérateur de confiance, puis il faut se déconnecter/reconnecter dans KALYTRON. Ne partage jamais le rôle propriétaire.
 
 ## Arborescence
 
@@ -134,6 +173,8 @@ public/
   features.js
 supabase/
   schema.sql
+  upgrade_owner_governance.sql
+  diagnostic_owner_permissions.sql
 worker.js
 wrangler.toml
 README.md
